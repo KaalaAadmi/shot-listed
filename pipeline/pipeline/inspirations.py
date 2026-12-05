@@ -1,15 +1,17 @@
 """Jobs `ingest-inspiration` and `analyse-inspiration` (docs/TRD.md §4)."""
 
+import shutil
 import tempfile
 from pathlib import Path
 
 import yt_dlp
 
-from .clients import HostApi, Storage
-from .models import Gemini
+from .clients import HostApi, Immich
+from .models import Vision
 from .prompts import render
+from .watch import Transcriber, watch
 
-COLLECTION = "inspirations"  # storage collection; mirrors INSPIRATIONS in web/src/lib/storage/connector.ts
+FOLDER = "inspirations"  # under DATA_DIR
 
 
 def meta_of(info: dict) -> dict:
@@ -51,40 +53,51 @@ def download(url: str, folder: Path, cookies: str | None) -> tuple[Path, dict]:
         return Path(ydl.prepare_filename(info)), info
 
 
-def ingest_inspiration(job: dict, api: HostApi, storage: Storage, cookies: str | None) -> None:
+def ingest_inspiration(job: dict, api: HostApi, data_dir: Path, cookies: str | None) -> None:
+    """Downloads the reel to DATA_DIR/inspirations/<id>.mp4 on the K8 Plus."""
     run, insp_id = job.get("runId"), job["payload"]["inspirationId"]
     row = api.inspiration(insp_id)
     api.event(run, "Downloading", "running")
+    relative = f"{FOLDER}/{insp_id}.mp4"
+    dest = data_dir / relative
+    dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         try:
             path, info = download(row["url"], Path(tmp), cookies)
         except yt_dlp.utils.DownloadError as err:
-            # Usually Instagram challenging a data-centre IP or expired cookies. The Inbox offers an upload instead.
+            # Usually Instagram challenging the IP or expired cookies. The Inbox offers picking the reel from Immich instead.
             api.event(run, "Downloading", "failed", error=str(err))
             raise
-        asset_id = storage.upload(COLLECTION, path, "video/mp4")
-    api.ingested(insp_id, asset_id, meta_of(info))
+        shutil.move(path, dest)
+    api.ingested(insp_id, relative, meta_of(info))
 
 
-def analyse_inspiration(job: dict, api: HostApi, storage: Storage, gemini: Gemini) -> None:
+def analyse_inspiration(job: dict, api: HostApi, immich: Immich, vision: Vision, transcribe: Transcriber, data_dir: Path) -> None:
     run, insp_id = job.get("runId"), job["payload"]["inspirationId"]
     row = api.inspiration(insp_id)
     meta = row["meta"]
     api.event(run, "Watching", "running")
-    prompt = render(
-        "inspiration-analysis",
-        {
-            "creatorCaption": meta["caption"] if meta else "",
-            "stats": stats_text(meta),
-            "audioTitle": meta["audio"]["title"] if meta else "unknown",
-            "note": row["note"],
-        },
-    )
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "reel.mp4"
-        storage.download(row["storageAssetId"], path)
+        if row.get("videoFile"):
+            path = data_dir / row["videoFile"]
+        elif row.get("immichAssetId"):
+            path = immich.download(row["immichAssetId"], Path(tmp) / "reel")
+        else:
+            raise RuntimeError("this reel has no video yet")
         try:
-            result = gemini.watch(prompt, path)
+            seen = watch(path, transcribe)
+            prompt = render(
+                "inspiration-analysis",
+                {
+                    "creatorCaption": meta["caption"] if meta else "",
+                    "stats": stats_text(meta),
+                    "audioTitle": meta["audio"]["title"] if meta else "unknown",
+                    "note": row["note"],
+                    "duration": f"{seen.duration:.1f}",
+                    "transcript": seen.transcript or "(no speech)",
+                },
+            )
+            result = vision.ask(prompt, seen.frames, seen.labels)
         except Exception as err:
             api.event(run, "Watching", "failed", error=str(err))
             raise

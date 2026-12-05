@@ -9,7 +9,7 @@ inputs: [card, technical, images]
 ---
 # Take checker
 
-After you upload a take for a Film it card, checks whether it shows what the card asked for. The `check-take` job first runs ffmpeg's technical checks (orientation, resolution, frame rate, length, darkness, shake); hard failures there decide **Reshoot** without asking the model. Otherwise this prompt judges the content.
+After you pick a take from Immich for a Film it card, checks whether it shows what the card asked for. The `check-take` job first runs ffmpeg's technical checks (orientation, resolution, frame rate, length, darkness, shake); hard failures there decide **Reshoot** without asking the model. Otherwise this prompt judges the content.
 
 Images: three frames of the take at 10%, 50% and 90%, then the card's reference frame (from the inspiration reel) if there is one, labelled.
 

@@ -9,8 +9,8 @@ import { join } from "node:path";
 const dir = join(import.meta.dirname, "..", "..", "prompts");
 const schemaDir = join(dir, "schemas");
 const FORBIDDEN = ["minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "pattern", "format", "oneOf", "anyOf", "$ref"];
-// Inputs that are attachments, not text variables in the templates.
-const ATTACHMENTS = new Set(["images", "video"]);
+// Inputs sent as images rather than text: library previews, a take's frames, a reel's frames.
+const ATTACHMENTS = new Set(["images", "frames"]);
 
 type Schema = Record<string, unknown>;
 
@@ -61,7 +61,7 @@ describe("prompt files", () => {
       const md = readFileSync(join(dir, file), "utf8");
       const fm = frontmatter(md);
       assert.equal(`${fm.id}.md`, file, "id matches the file name");
-      assert.match(fm.model, /^(caption|video|vision|cheap)$/);
+      assert.match(fm.model, /^(caption|vision|cheap)$/);
       assert.ok(Number(fm.version) >= 1);
 
       const declared = new Set(fm.inputs.replace(/[[\]]/g, "").split(",").map((s) => s.trim()));
