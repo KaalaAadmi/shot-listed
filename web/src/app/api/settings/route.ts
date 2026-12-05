@@ -2,12 +2,11 @@ import { z } from "zod";
 import { authorize } from "@/lib/auth";
 import { handle, readJson } from "@/lib/http";
 import { captionVoice, getSettings, updateSettings } from "@/lib/library";
-import type { SettingsDoc } from "@/lib/types";
+import type { Settings } from "@/lib/types";
 
-function view(s: SettingsDoc) {
+function view(s: Settings) {
   const voice = captionVoice(s);
   return {
-    ingestMode: s.ingestMode,
     captionSystemPrompt: voice.systemPrompt,
     captionContentHistory: voice.contentHistory,
     systemPromptIsDefault: voice.systemPromptIsDefault,
@@ -32,7 +31,6 @@ export async function GET(req: Request) {
 // `null` for a prompt field restores the default.
 const body = z
   .object({
-    ingestMode: z.enum(["phone-upload", "mac-photos"]),
     captionSystemPrompt: z.string().max(40_000).nullable(),
     captionContentHistory: z.string().max(40_000).nullable(),
     hashtagPlacement: z.enum(["caption", "first-comment"]),

@@ -2,37 +2,47 @@ import "server-only";
 import { z } from "zod";
 
 // Read lazily so `next build` works without secrets; each route validates on first use.
-const schema = z.object({
-  // The r2-storage service (its own repo and Vercel project) and this app's key for it.
-  // ShotListed holds no R2 credentials; create the key with `npm run create-key` there.
-  STORAGE_API_URL: z.string().url(),
-  STORAGE_API_KEY: z.string().startsWith("rsk_"),
+// deploy/.env.example lists the same variables with notes.
+const route = z.enum(["auto", "local", "cloud"]).default("auto");
 
-  MONGODB_URI: z.string().min(1),
-  MONGODB_DB: z.string().min(1).default("reel_studio"),
+const schema = z.object({
+  // Your shared PostgreSQL, a database of ShotListed's own: postgres://shotlisted:…@postgres:5432/shotlisted
+  DATABASE_URL: z.string().min(1),
+
+  // Immich (v3) on the homelab network, and an API key from Account settings → API keys.
+  // The key never leaves the server; the browser gets thumbnails and video through /api/media.
+  IMMICH_URL: z.string().url(),
+  IMMICH_API_KEY: z.string().min(1),
+  // Where you open Immich yourself (its Tailscale name), for "Open in Immich" links. Defaults to IMMICH_URL.
+  IMMICH_PUBLIC_URL: z.string().url().optional(),
+  // Optional: only this album counts as your library. Unset means every photo and video in your timeline.
+  IMMICH_LIBRARY_ALBUM_ID: z.string().uuid().optional(),
 
   // The only Clerk user allowed into the app.
   OWNER_USER_ID: z.string().min(1),
-  // Bearer tokens for non-browser clients. Generate with `openssl rand -hex 32`.
+  // Tokens for non-browser clients. Generate with `openssl rand -hex 32`.
   SHORTCUT_TOKEN: z.string().min(32),
-  AGENT_TOKEN: z.string().min(32),
-  // The pipeline host (Oracle VM). Optional so the app runs before the host exists.
-  HOST_TOKEN: z.string().min(32).optional(),
+  HOST_TOKEN: z.string().min(32),
 
-  // Captions screen. Optional so the Library works before you add a key.
-  GEMINI_API_KEY: z.string().min(1).optional(),
-  // "gemini-flash-latest" follows Google's newest Flash model; pin a version here if you prefer.
-  GEMINI_MODEL: z.string().min(1).default("gemini-flash-latest"),
-  // Optional: with a key, Claude writes the captions from your Social Media Manager prompt
-  // (Gemini still watches the video). Without one, Gemini does both.
-  ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  // Looks at library thumbnails to grade clips for a plan; a cheap Gemini model is enough.
-  VISION_MODEL: z.string().min(1).default("gemini-flash-lite-latest"),
+  // Models. "local" is the AI box (any OpenAI-compatible server: llama.cpp, Ollama, LM Studio, vLLM).
+  // "cloud" is OpenRouter. Each role picks auto (local, then cloud if local fails), local or cloud.
+  LLM_BASE_URL: z.string().url().optional(),
+  LLM_API_KEY: z.string().min(1).optional(),
+  LLM_WRITER_MODEL: z.string().min(1).default("writer"),
+  LLM_VISION_MODEL: z.string().min(1).default("vision"),
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_WRITER_MODEL: z.string().min(1).default("anthropic/claude-sonnet-5.5"),
+  OPENROUTER_VISION_MODEL: z.string().min(1).default("google/gemini-3.8-flash"),
+  MODEL_ROUTE_WRITER: route,
+  MODEL_ROUTE_VISION: route,
+
   // Optional: stock footage for beats nothing in your library fits. Free key at pexels.com/api.
   PEXELS_API_KEY: z.string().min(1).optional(),
-  // Optional: a private ntfy.sh topic (a long random name). With it, your phone buzzes when a verdict is in.
+  // Optional: an ntfy topic (a long random name); your phone buzzes when a verdict is in. NTFY_URL for a self-hosted ntfy.
   NTFY_TOPIC: z.string().min(8).optional(),
-  CLAUDE_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
+  NTFY_URL: z.string().url().default("https://ntfy.sh"),
+  // Where you open ShotListed, for links in notifications.
+  APP_URL: z.string().url().optional(),
 });
 
 export type Env = z.infer<typeof schema>;
@@ -41,7 +51,7 @@ let cached: Env | undefined;
 
 export function env(): Env {
   if (!cached) {
-    // `KEY=` in .env.example means "not set yet" (the Gemini and Anthropic keys), not an empty value.
+    // `KEY=` in an env file means "not set yet", not an empty value.
     const set = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ""));
     const parsed = schema.safeParse(set);
     if (!parsed.success) {

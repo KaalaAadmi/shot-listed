@@ -5,7 +5,8 @@ import { recordIngested } from "@/lib/inspirations";
 
 const count = z.number().int().nonnegative().nullable();
 const body = z.object({
-  storageAssetId: z.string().uuid(),
+  // Relative to the worker's DATA_DIR, e.g. inspirations/<id>.mp4
+  videoFile: z.string().min(1).max(300).regex(/^[\w./-]+$/),
   meta: z.object({
     creator: z.string().max(100),
     caption: z.string().max(5000),
@@ -17,12 +18,12 @@ const body = z.object({
   }),
 });
 
-/** The host stored the downloaded reel; the next job watches it. */
+/** The worker saved the downloaded reel on the K8 Plus; the next job watches it. */
 export async function POST(req: Request, ctx: RouteContext<"/api/host/inspirations/[id]/ingested">) {
   return handle(async () => {
     await authorize(req, ["host"]);
-    const { storageAssetId, meta } = await readJson(req, body);
-    await recordIngested((await ctx.params).id, storageAssetId, meta);
+    const { videoFile, meta } = await readJson(req, body);
+    await recordIngested((await ctx.params).id, videoFile, meta);
     return new Response(null, { status: 204 });
   });
 }

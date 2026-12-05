@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import type { FinalView } from "@/lib/types";
-import { uploadFile } from "@/lib/upload-client";
+import { useEffect, useState } from "react";
+import type { AssetView, FinalView } from "@/lib/types";
+import { duration, ImmichPicker } from "../immich-picker";
 
 function statusOf(f: FinalView): { label: string; tone: "busy" | "ok" | "bad" | "idle" } {
   const steps = Object.values(f.steps);
@@ -24,12 +24,9 @@ const TONE = {
 
 export function FinalsView() {
   const router = useRouter();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [video, setVideo] = useState<AssetView | null>(null);
   const [notes, setNotes] = useState("");
-  const [progress, setProgress] = useState<number | null>(null);
-  /** Set while the file is being hashed, before the upload starts. */
-  const [checking, setChecking] = useState<number | null>(null);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [finals, setFinals] = useState<FinalView[] | null>(null);
 
@@ -50,26 +47,21 @@ export function FinalsView() {
   }, []);
 
   async function start() {
-    if (!file) return;
+    if (!video) return;
     setError(null);
-    setProgress(0);
+    setStarting(true);
     try {
-      const { assetId } = await uploadFile(file, setProgress, undefined, {
-        purpose: "final-cut",
-        onChecking: (c) => setChecking(c < 1 ? c : null),
-      });
       const res = await fetch("/api/finals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assetId, notes }),
+        body: JSON.stringify({ assetId: video.id, notes }),
       });
       const body = (await res.json()) as { id?: string; error?: string };
       if (!res.ok || !body.id) throw new Error(body.error ?? "Couldn't start");
       router.push(`/finals/${body.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setProgress(null);
-      setChecking(null);
+      setStarting(false);
     }
   }
 
@@ -78,32 +70,23 @@ export function FinalsView() {
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Captions</h1>
         <p className="text-sm text-muted">
-          Upload the reel you exported from Edits. It gets watched with sound and described, then your Social Media
-          Manager prompt writes three caption options with hashtags, keywords, a pick, honest feedback and Trial
-          advice.
+          Pick the reel you exported from Edits (your phone backs it up to Immich). The worker pulls frames and a
+          transcript and describes it, then your Social Media Manager prompt writes three caption options with
+          hashtags, keywords, a pick, honest feedback and Trial advice.
         </p>
       </div>
 
       <section className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            disabled={progress !== null}
-            className="rounded-lg border border-line px-4 py-2.5 text-sm font-medium"
-          >
-            {file ? "Choose a different video" : "Choose your final cut"}
-          </button>
-          <input
-            ref={inputRef}
-            type="file"
-            accept="video/*,.mov,.mp4"
-            className="hidden"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-          />
-          {file && (
-            <span className="min-w-0 truncate text-sm text-muted">
-              {file.name} · {(file.size / 1024 ** 2).toFixed(1)} MB
+          <ImmichPicker label={video ? "Choose a different video" : "Choose your final cut"} onPick={setVideo} disabled={starting} />
+          {video && (
+            <span className="flex min-w-0 items-center gap-2 text-sm text-muted">
+              {/* eslint-disable-next-line @next/next/no-img-element -- streamed from Immich */}
+              <img src={video.url} alt="" className="h-12 w-7 rounded object-cover" />
+              <span className="truncate">
+                {video.filename}
+                {video.durationS ? ` · ${duration(video.durationS)}` : ""}
+              </span>
             </span>
           )}
         </div>
@@ -121,16 +104,11 @@ export function FinalsView() {
           <button
             type="button"
             onClick={() => void start()}
-            disabled={!file || progress !== null}
+            disabled={!video || starting}
             className="rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
           >
-            {progress === null
-              ? "Upload and write captions"
-              : checking !== null
-                ? `Checking ${Math.round(checking * 100)}%`
-                : `Uploading ${Math.round(progress * 100)}%`}
+            {starting ? "Starting…" : "Write captions"}
           </button>
-          {progress !== null && <span className="text-sm text-muted">Keep this tab open</span>}
         </div>
         {error && <p className="text-sm text-bad">{error}</p>}
       </section>

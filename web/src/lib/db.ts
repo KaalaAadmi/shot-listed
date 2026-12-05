@@ -1,75 +1,46 @@
 import "server-only";
-import { MongoClient, type Db } from "mongodb";
-import { env } from "./env";
-import type { AgentStatus, DuplicateDoc, FinalDoc, IdeaDoc, InspirationDoc, JobDoc, LibraryItemDoc, RunDoc, SettingsDoc, StockDoc } from "./types";
-import type { PlanDoc } from "./plan-rules.ts";
+import { and, eq, lt, sql } from "drizzle-orm";
+import type { PgTable, PgUpdateSetSource } from "drizzle-orm/pg-core";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { env } from "./env.ts";
+import * as schema from "./schema.ts";
 
-// Reuse one client across hot reloads and warm serverless invocations.
-const globalForMongo = globalThis as unknown as { _mongo?: Promise<MongoClient>; _indexes?: Promise<void> };
+// One pool for the whole server (the web app is a long-running container, not serverless functions).
+// Tests swap in PGlite with useDb().
 
-async function client(): Promise<MongoClient> {
-  if (!globalForMongo._mongo) {
-    // Small pool: Atlas M0 allows 500 connections and serverless functions multiply quickly.
-    globalForMongo._mongo = new MongoClient(env().MONGODB_URI, { maxPoolSize: 5, ignoreUndefined: true }).connect();
-  }
-  return globalForMongo._mongo;
+export type Db = PostgresJsDatabase<typeof schema>;
+
+/** What `.set()` takes: column values or SQL (jsonb appends, counters). */
+export type Patch<T extends PgTable> = PgUpdateSetSource<T>;
+
+const globalForDb = globalThis as unknown as { _db?: Db; _cleanedAt?: number };
+
+export function db(): Db {
+  globalForDb._db ??= drizzle(postgres(env().DATABASE_URL, { max: 10, onnotice: () => undefined }), { schema });
+  return globalForDb._db;
 }
 
-export async function db(): Promise<Db> {
-  const database = (await client()).db(env().MONGODB_DB);
-  globalForMongo._indexes ??= ensureIndexes(database).catch((err) => {
-    globalForMongo._indexes = undefined;
-    throw err;
-  });
-  await globalForMongo._indexes;
-  return database;
+/** For tests: use this database instead (any drizzle Postgres driver with the same schema). */
+export function useDb(d: unknown): void {
+  globalForDb._db = d as Db;
 }
 
-export async function collections() {
-  const d = await db();
-  return {
-    settings: d.collection<SettingsDoc>("settings"),
-    agents: d.collection<AgentStatus>("agents"),
-    finals: d.collection<FinalDoc>("finals"),
-    items: d.collection<LibraryItemDoc>("library_items"),
-    duplicates: d.collection<DuplicateDoc>("duplicates"),
-    jobs: d.collection<JobDoc>("jobs"),
-    inspirations: d.collection<InspirationDoc>("inspirations"),
-    runs: d.collection<RunDoc>("runs"),
-    ideas: d.collection<IdeaDoc>("ideas"),
-    plans: d.collection<PlanDoc>("plans"),
-    stock: d.collection<StockDoc>("stock"),
-  };
+export { schema };
+
+/**
+ * Forgets finished jobs and runs, and Pexels searches, after 30 days.
+ * Called from the worker's claim; runs at most hourly.
+ */
+export async function cleanupIfDue(now = Date.now()): Promise<void> {
+  if (now - (globalForDb._cleanedAt ?? 0) < 3600_000) return;
+  globalForDb._cleanedAt = now;
+  const cutoff = new Date(now - 30 * 86400_000);
+  const d = db();
+  await d.delete(schema.jobs).where(and(eq(schema.jobs.status, "done"), lt(schema.jobs.updatedAt, cutoff)));
+  await d.delete(schema.runs).where(lt(schema.runs.finishedAt, cutoff));
+  await d.delete(schema.stock).where(lt(schema.stock.fetchedAt, cutoff));
 }
 
-// Files and their records live in the r2-storage service (its own database); ShotListed
-// keeps settings, the Mac agent's check-ins and final cuts here.
-async function ensureIndexes(d: Db): Promise<void> {
-  const items = d.collection<LibraryItemDoc>("library_items");
-  await Promise.all([
-    d.collection<FinalDoc>("finals").createIndex({ createdAt: -1 }),
-    d.collection<FinalDoc>("finals").createIndex({ assetId: 1 }),
-    items.createIndex({ purpose: 1, createdAt: -1 }),
-    items.createIndex({ "index.status": 1 }),
-    items.createIndex({ kind: 1, "capture.at": 1 }), // duplicate candidates
-    items.createIndex({ externalId: 1 }, { unique: true, partialFilterExpression: { externalId: { $type: "string" } } }),
-    d.collection<DuplicateDoc>("duplicates").createIndex({ status: 1, mergeAfter: 1 }),
-    d.collection<DuplicateDoc>("duplicates").createIndex({ keepId: 1 }),
-    d.collection<DuplicateDoc>("duplicates").createIndex({ otherId: 1 }),
-    d.collection<JobDoc>("jobs").createIndex({ status: 1, createdAt: 1 }),
-    d.collection<InspirationDoc>("inspirations").createIndex({ shortcode: 1 }, { unique: true, partialFilterExpression: { shortcode: { $type: "string" } } }),
-    d.collection<InspirationDoc>("inspirations").createIndex({ status: 1, createdAt: -1 }),
-    d.collection<IdeaDoc>("ideas").createIndex({ status: 1, updatedAt: -1 }),
-    d.collection<PlanDoc>("plans").createIndex({ status: 1, updatedAt: -1 }),
-    d.collection<PlanDoc>("plans").createIndex({ "source.kind": 1, "source.id": 1 }),
-    d.collection<PlanDoc>("plans").createIndex({ postedAt: -1 }),
-    d.collection<StockDoc>("stock").createIndex({ fetchedAt: 1 }, { expireAfterSeconds: 30 * 86400 }),
-    d.collection<RunDoc>("runs").createIndex({ subjectId: 1, createdAt: -1 }),
-    d.collection<RunDoc>("runs").createIndex({ finishedAt: 1 }, { expireAfterSeconds: 30 * 86400 }),
-    // Finished jobs are forgotten after 30 days.
-    d.collection<JobDoc>("jobs").createIndex(
-      { updatedAt: 1 },
-      { expireAfterSeconds: 30 * 86400, partialFilterExpression: { status: "done" } },
-    ),
-  ]);
-}
+/** `jsonb || value`: appends to a jsonb array column. */
+export const appendJson = (column: unknown, items: unknown[]) => sql`${column} || ${JSON.stringify(items)}::jsonb`;

@@ -11,13 +11,13 @@ export async function GET(req: Request, ctx: RouteContext<"/api/host/plans/[id]/
   });
 }
 
-const body = z.object({ storageAssetId: z.string().uuid() });
+const body = z.object({ albumId: z.string().uuid() });
 
-/** The zip is in storage. */
+/** The clips are in an Immich album. */
 export async function POST(req: Request, ctx: RouteContext<"/api/host/plans/[id]/pack">) {
   return handle(async () => {
     await authorize(req, ["host"]);
-    await packDone((await ctx.params).id, (await readJson(req, body)).storageAssetId);
+    await packDone((await ctx.params).id, (await readJson(req, body)).albumId);
     return new Response(null, { status: 204 });
   });
 }

@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { InspirationView } from "@/lib/types";
-import { uploadFile } from "@/lib/upload-client";
+import { ImmichPicker } from "../immich-picker";
 
 const VERDICT = {
   make: { label: "Make now", tone: "text-ok" },
@@ -38,7 +38,6 @@ function Progress({ steps }: { steps: InspirationView["steps"] }) {
 }
 
 function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
-  const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const v = r.viability;
@@ -52,11 +51,7 @@ function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
     else reload();
   }
 
-  const upload = (file: File) =>
-    run(async () => {
-      const { assetId } = await uploadFile(file, () => undefined, undefined, { purpose: "inspiration" });
-      return post(`/api/inspirations/${r.id}/file`, { assetId });
-    });
+  const attach = (assetId: string) => run(() => post(`/api/inspirations/${r.id}/file`, { assetId }));
 
   return (
     <li className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
@@ -69,7 +64,7 @@ function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
               Open on Instagram
             </a>
           ) : (
-            "Uploaded by hand"
+            "Picked from Immich"
           )}
           {r.note ? ` · “${r.note}”` : ""}
         </p>
@@ -110,12 +105,7 @@ function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
           </button>
         )}
         {r.status === "failed" && !r.hasVideo && r.source === "share" && (
-          <>
-            <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="rounded-lg border border-line px-3 py-2 text-sm">
-              Upload the video instead
-            </button>
-            <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-          </>
+          <ImmichPicker label="Pick the video from Immich" disabled={busy} onPick={(a) => attach(a.id)} className="rounded-lg border border-line px-3 py-2 text-sm" />
         )}
         {r.planId && (
           <Link href={`/plans/${r.planId}`} className="rounded-lg bg-foreground px-3 py-2 text-sm font-medium text-background">

@@ -5,9 +5,6 @@ import { createFinal, listFinals, prepareRun, runFrom } from "@/lib/finals";
 import { linkFinal } from "@/lib/plans";
 import { handle, readJson } from "@/lib/http";
 
-// Watching a reel and writing captions takes 30–90 seconds; this is Vercel Hobby's ceiling.
-export const maxDuration = 300;
-
 export async function GET(req: Request) {
   return handle(async () => {
     await authorize(req, ["owner"]);
@@ -21,7 +18,7 @@ const body = z.object({
   planId: z.string().uuid().optional(),
 });
 
-/** Registers an uploaded final cut and starts the description and captions in the background. */
+/** Registers a final cut you picked in Immich and starts the description and captions in the background. */
 export async function POST(req: Request) {
   return handle(async () => {
     await authorize(req, ["owner", "shortcut"]);

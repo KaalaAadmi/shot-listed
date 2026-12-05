@@ -1,78 +1,103 @@
-"""Model calls the host makes. Gemini does both; tests pass a fake with the same two methods."""
+"""Vision calls to any OpenAI-compatible chat endpoint: the AI box first, OpenRouter if it fails.
+Same request shape as web/src/lib/llm.ts. Tests pass a fake with the same `ask` method."""
 
+import base64
 import json
-import mimetypes
-import time
-from pathlib import Path
+import logging
+import re
+from dataclasses import dataclass, field
 from typing import Protocol
 
-from google import genai
-from google.genai import types
+import httpx
 
-from .config import EMBED_DIMS, EMBED_MODEL, Config
+log = logging.getLogger("pipeline")
+
+
+class ModelError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    name: str  # "AI box" or "OpenRouter"
+    base_url: str  # ends in /v1
+    model: str
+    api_key: str | None = None
+    timeout: float = 180
+    extra: dict = field(default_factory=dict)
+    headers: dict = field(default_factory=dict)
 
 
 class Vision(Protocol):
-    def tag(self, prompt: dict, images: list[bytes]) -> dict: ...
-
-    def embed(self, text: str) -> list[float]: ...
+    def ask(self, prompt: dict, images: list[bytes], labels: list[str] | None = None) -> dict: ...
 
 
-class Gemini:
-    def __init__(self, cfg: Config):
-        self.client = genai.Client(api_key=cfg.gemini_key)
-        self.model = cfg.vision_model
-        self.video_model = cfg.video_model
+def parse_json_reply(content: str):
+    """The reply as JSON: tolerates ```json fences, a reasoning model's <think> block and a sentence before the object."""
+    text = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.S)
+    if fenced:
+        text = fenced.group(1)
+    if not text.startswith(("{", "[")):
+        start, end = text.find("{"), text.rfind("}")
+        if 0 <= start < end:
+            text = text[start : end + 1]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as err:
+        raise ModelError(f"the model's reply wasn't JSON: {content[:200]}") from err
 
-    def tag(self, prompt: dict, images: list[bytes]) -> dict:
-        parts = [types.Part.from_bytes(data=img, mime_type="image/jpeg") for img in images]
-        parts.append(types.Part.from_text(text=prompt["user"]))
-        res = self.client.models.generate_content(
-            model=self.model,
-            contents=[types.Content(role="user", parts=parts)],
-            config=types.GenerateContentConfig(
-                system_instruction=prompt["system"],
-                temperature=prompt["temperature"],
-                response_mime_type="application/json",
-                response_json_schema=prompt["schema"],
-            ),
-        )
-        if not res.text:
-            raise RuntimeError("Gemini returned an empty response")
-        return json.loads(res.text)
 
-    def embed(self, text: str) -> list[float]:
-        res = self.client.models.embed_content(
-            model=EMBED_MODEL, contents=text, config=types.EmbedContentConfig(output_dimensionality=EMBED_DIMS)
-        )
-        return list(res.embeddings[0].values)
+def messages(prompt: dict, images: list[bytes], labels: list[str] | None) -> list[dict]:
+    parts: list[dict] = [{"type": "text", "text": prompt["user"]}]
+    for i, img in enumerate(images):
+        if labels:
+            parts.append({"type": "text", "text": labels[i]})
+        parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(img).decode()}})
+    return [{"role": "system", "content": prompt["system"]}, {"role": "user", "content": parts if images else prompt["user"]}]
 
-    def watch(self, prompt: dict, video: Path) -> dict:
-        """Gemini watches the video with sound (Files API) and answers in the prompt's schema."""
-        mime = mimetypes.guess_type(video.name)[0] or "video/mp4"
-        file = self.client.files.upload(file=str(video), config=types.UploadFileConfig(mime_type=mime))
-        try:
-            deadline = time.monotonic() + 180
-            while file.state and file.state.name != "ACTIVE":
-                if file.state.name == "FAILED" or time.monotonic() > deadline:
-                    raise RuntimeError("Gemini could not process this video")
-                time.sleep(3)
-                file = self.client.files.get(name=file.name)
-            res = self.client.models.generate_content(
-                model=self.video_model,
-                contents=[types.Content(role="user", parts=[types.Part.from_uri(file_uri=file.uri, mime_type=mime), types.Part.from_text(text=prompt["user"])])],
-                config=types.GenerateContentConfig(
-                    system_instruction=prompt["system"],
-                    temperature=prompt["temperature"],
-                    response_mime_type="application/json",
-                    response_json_schema=prompt["schema"],
-                ),
-            )
-        finally:
+
+def call_endpoint(e: Endpoint, prompt: dict, images: list[bytes], labels: list[str] | None, http: httpx.Client) -> dict:
+    body = {
+        "model": e.model,
+        "messages": messages(prompt, images, labels),
+        "temperature": prompt["temperature"],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": prompt["schema"]}},
+        **e.extra,
+    }
+    headers = {**({"Authorization": f"Bearer {e.api_key}"} if e.api_key else {}), **e.headers}
+    try:
+        res = http.post(f"{e.base_url.rstrip('/')}/chat/completions", json=body, headers=headers, timeout=e.timeout)
+    except httpx.HTTPError as err:
+        raise ModelError(f"{e.name} didn't answer: {err}") from err
+    if res.status_code >= 400:
+        raise ModelError(f"{e.name} returned {res.status_code}: {res.text[:300]}")
+    choice = (res.json().get("choices") or [{}])[0]
+    content = (choice.get("message") or {}).get("content")
+    if not content:
+        raise ModelError(f"{e.name} returned no content")
+    return parse_json_reply(content)
+
+
+class Llm:
+    """Tries each endpoint in order; `last` names the one that answered."""
+
+    def __init__(self, endpoints: list[Endpoint], http: httpx.Client | None = None):
+        if not endpoints:
+            raise ModelError("no model is set up: LLM_BASE_URL (the AI box) or OPENROUTER_API_KEY")
+        self.endpoints = endpoints
+        self.http = http or httpx.Client()
+        self.last: str | None = None
+
+    def ask(self, prompt: dict, images: list[bytes], labels: list[str] | None = None) -> dict:
+        errors = []
+        for e in self.endpoints:
             try:
-                self.client.files.delete(name=file.name)
-            except Exception:  # noqa: BLE001 - Gemini expires uploads on its own
-                pass
-        if not res.text:
-            raise RuntimeError("Gemini returned an empty response")
-        return json.loads(res.text)
+                out = call_endpoint(e, prompt, images, labels, self.http)
+                self.last = f"{e.name} ({e.model})"
+                return out
+            except ModelError as err:
+                errors.append(str(err))
+                if e is not self.endpoints[-1]:
+                    log.warning("%s; trying the next model", err)
+        raise ModelError(" · ".join(errors))

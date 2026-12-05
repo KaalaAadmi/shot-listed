@@ -1,13 +1,11 @@
-// The model calls the caption engine needs. Gemini does both (it can watch video);
-// Claude can write the captions if you add an Anthropic key. Tests pass stubs.
+// The model calls the app makes, behind one small interface so tests can pass stubs.
+// lib/models.ts implements it for the AI box and OpenRouter.
 
-export type UploadedVideo = { name: string; uri: string; mimeType: string };
+export type ModelPart = { text: string } | { image: { mimeType: string; base64: string } };
 
-export type ModelPart = { text: string } | { video: UploadedVideo } | { image: { mimeType: string; base64: string } };
-
-/** Anything that can return JSON matching a schema. Enough for writing captions. */
+/** Anything that can return JSON matching a schema. */
 export interface JsonModel {
-  /** Short name shown in the app, e.g. "Claude Sonnet 5.5". */
+  /** Short name shown in the app, e.g. "AI box (qwen3-vl)". Set after a call to whichever model answered. */
   label: string;
   /** One structured call: returns parsed JSON matching `schema` (validate it anyway). */
   generateJson(args: {
@@ -16,11 +14,4 @@ export interface JsonModel {
     schema: Record<string, unknown>;
     temperature: number;
   }): Promise<unknown>;
-}
-
-/** A model that can also watch video. Needed for the description step. */
-export interface CaptionModel extends JsonModel {
-  /** Sends the video to the model provider; resolves once it is ready to be used in a prompt. */
-  uploadVideo(video: Blob, mimeType: string, displayName: string): Promise<UploadedVideo>;
-  deleteVideo(video: UploadedVideo): Promise<void>;
 }

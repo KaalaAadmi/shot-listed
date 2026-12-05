@@ -4,17 +4,16 @@ import io
 import re
 import subprocess
 import tempfile
-import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image, ImageStat
 
 from . import media
-from .clients import HostApi, Storage
+from .clients import HostApi, Immich
 from .models import Vision
 from .prompts import render
 
-PACK_COLLECTION = "clip-packs"  # storage collection; not a Library purpose, so never indexed
 MIN_SHORT_SIDE = 720
 DARK_LUMA = 40  # mean luma out of 255 below which a take is "very dark"
 
@@ -35,12 +34,11 @@ def technical(info: dict, required_s: float, frames: list[bytes]) -> tuple[str, 
     return text, None
 
 
-def check_take(job: dict, api: HostApi, storage: Storage, vision: Vision) -> None:
+def check_take(job: dict, api: HostApi, immich: Immich, vision: Vision) -> None:
     plan_id, shot_id, asset_id = (job["payload"][k] for k in ("planId", "shotId", "assetId"))
     ctx = api.shot(plan_id, shot_id)
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "take"
-        storage.download(asset_id, path)
+        path = immich.download(asset_id, Path(tmp) / "take")
         info = media.video_info(path)
         frames = media.frames(path, info["durationS"])
     text, hard = technical(info, ctx["requiredSeconds"], frames)
@@ -48,7 +46,7 @@ def check_take(job: dict, api: HostApi, storage: Storage, vision: Vision) -> Non
         result = {"verdict": "reshoot", "notes": text, "fix": hard, "useFromSeconds": 0, "useToSeconds": 0}
     else:
         prompt = render("take-checker", {"card": ctx["card"], "technical": text})
-        out = vision.tag(prompt, frames)
+        out = vision.ask(prompt, frames, ["Frame at 10%:", "Frame at 50%:", "Frame at 90%:"])
         length = info["durationS"]
         lo = min(max(0.0, float(out["useFromSeconds"])), length)
         hi = min(max(lo, float(out["useToSeconds"])), length)
@@ -70,24 +68,24 @@ def trim(src: Path, dest: Path, start: float, end: float) -> None:
     subprocess.run(cmd, check=True, capture_output=True)
 
 
-def clip_pack(job: dict, api: HostApi, storage: Storage) -> None:
+def clip_pack(job: dict, api: HostApi, immich: Immich) -> None:
+    """Trimmed, numbered clips in a new Immich album, in shot order. Photos go in as they are.
+    The copies are archived, so they stay out of your timeline and out of plans."""
     plan_id = job["payload"]["planId"]
     manifest = api.pack(plan_id)
+    # Albums sort by date: give the copies one second apart, in shot order.
+    base = datetime.now(timezone.utc)
+    ids: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        out = folder / "pack.zip"
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
-            for c in manifest["clips"]:
-                src = folder / f"src-{c['n']}"
-                storage.download(c["assetId"], src)
-                if c["kind"] == "photo":
-                    z.write(src, pack_name(c["n"], c["name"], "jpg"))
-                    continue
-                cut = folder / f"cut-{c['n']}.mp4"
-                trim(src, cut, c["from"], c["to"])
-                z.write(cut, pack_name(c["n"], c["name"], "mp4"))
-            if manifest["missing"]:
-                z.writestr("MISSING.txt", "Still to add:\n" + "\n".join(manifest["missing"]) + "\n")
-        slug = re.sub(r"[^a-z0-9]+", "-", manifest["title"].lower()).strip("-") or "clip-pack"
-        asset_id = storage.upload(PACK_COLLECTION, out.rename(folder / f"{slug}.zip"), "application/zip")
-    api.pack_done(plan_id, asset_id)
+        for c in sorted(manifest["clips"], key=lambda c: c["n"]):
+            if c["kind"] == "photo":
+                ids.append(c["assetId"])
+                continue
+            src = immich.download(c["assetId"], folder / f"src-{c['n']}")
+            cut = folder / pack_name(c["n"], c["name"], "mp4")
+            trim(src, cut, c["from"], c["to"])
+            ids.append(immich.upload(cut, base + timedelta(seconds=c["n"])))
+    missing = ("Still to add:\n" + "\n".join(manifest["missing"])) if manifest["missing"] else "Every shot is here."
+    album = immich.create_album(f"ShotListed · {manifest['title']} · {base:%d %b %H:%M}", missing[:2000], ids)
+    api.pack_done(plan_id, album)

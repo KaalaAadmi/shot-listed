@@ -1,6 +1,10 @@
 # ShotListed — Technical Requirements
 
-Status legend: **Done** (built, typechecked, tested; not yet deployed), **Partly done**, **Planned**.
+Status legend: **Done** (built, typechecked, tested), **Partly done**, **Planned**.
+
+December 2026: ShotListed moved from Vercel + MongoDB Atlas + the r2-storage service + Gemini to the homelab:
+Docker on the K8 Plus, the shared PostgreSQL, Immich for every photo and video, and the AI box (OpenAI-compatible)
+with OpenRouter as the fallback. Setup: [`HOMELAB.md`](HOMELAB.md).
 
 ---
 
@@ -8,50 +12,48 @@ Status legend: **Done** (built, typechecked, tested; not yet deployed), **Partly
 
 ```mermaid
 flowchart LR
-  phone["iPhone<br/>web app · share Shortcut"]
-  web["ShotListed web<br/>Next.js on Vercel"]
-  atlas[("MongoDB Atlas<br/>library_items, finals,<br/>inspirations, plans, jobs, runs")]
-  storage["r2-storage<br/>Vercel + own MongoDB"]
-  r2[("Cloudflare R2<br/>media files")]
-  host["Pipeline host<br/>Oracle VM (Python)"]
-  mac["Mac mini agent<br/>(later)"]
-  ai["Gemini · Claude · Pexels"]
+  phone["iPhone<br/>Immich backup · share Shortcut"]
+  web["shotlisted-web<br/>Next.js in Docker (K8 Plus)"]
+  pg[("Shared PostgreSQL<br/>database shotlisted")]
+  immich["Immich v3<br/>photos, videos, smart search"]
+  worker["shotlisted-worker<br/>Python: ffmpeg, yt-dlp, Whisper"]
+  box["AI box<br/>OpenAI-compatible"]
+  or["OpenRouter<br/>(fallback)"]
   ig["Instagram<br/>(burner session)"]
 
-  phone -->|HTTPS, Clerk session or token| web
-  phone -->|signed PUT/GET| r2
-  web --> atlas
-  web -->|connector, API key| storage
-  storage --> r2
-  host -->|jobs API, host token| web
-  host -->|API key| storage
-  host --> ai
-  host --> ig
-  web --> ai
-  mac -->|agent token| web
+  phone -->|backup| immich
+  phone -->|Tailscale: Clerk session · Cloudflare Tunnel: Shortcut token| web
+  web --> pg
+  web -->|API key, server-side| immich
+  worker -->|jobs API, host token| web
+  worker -->|API key| immich
+  worker --> ig
+  web --> box
+  worker --> box
+  web -.-> or
+  worker -.-> or
 ```
 
 | Component | Role | Status |
 | --- | --- | --- |
-| **Web app** (`web/`) | UI, API, auth, captions engine, job queue | Done for Library, Captions, Settings |
-| **Storage service** (separate repo `r2-storage`) | Uploads, duplicates, resuming, asset registry, signed links, derived files, merge, usage | Done (separate repo, see `SPLIT_GUIDE.md`); not deployed |
-| **Pipeline host** (`pipeline/`, Oracle VM) | Long media jobs: downloads, ffmpeg, AI calls on video, library tagging | Done in code (VM not set up) |
-| **Mac mini agent** (`pipeline/`, `macsync` command) | Reads iCloud Photos with osxphotos, uploads new items | Server side Done; agent Planned |
+| **Web app** (`web/`, container `shotlisted-web`) | UI, API, auth, captions, plans, job queue, Immich proxy | Done |
+| **Worker** (`pipeline/`, container `shotlisted-worker`) | Media jobs: describe final cuts, download and analyse shared reels, check takes, clip packs | Done |
+| **Immich** (its own stack) | Backup from the phone, thumbnails, transcodes, CLIP smart search, albums | Running (v3) |
+| **AI box** | Local models behind an OpenAI-compatible endpoint (llama.cpp / llama-swap, or LiteLLM in front) | Not set up yet: everything falls back to OpenRouter |
 
 ## 2. Technology choices
 
 | Area | Choice | Why |
 | --- | --- | --- |
-| Web framework | Next.js 16 (App Router), React 19, Tailwind 4 | Same stack as CalorieShame; free on Vercel Hobby. Cache Components is turned off: every screen is private and per-user. |
-| Auth | Clerk (Core 3), single owner via `OWNER_USER_ID` | Already familiar; no public sign-up. |
-| Database | MongoDB Atlas M0 | Document-shaped data (plans, runs); free 512 MB is plenty when media lives in R2. |
-| Media storage | `r2-storage` service over Cloudflare R2 | Zero egress fees; one reusable service with per-app keys. |
-| Video understanding | Gemini (Files API) | Watches video with its audio, so no ffmpeg keyframes or separate transcription for analysis. |
-| Caption writing | Claude (`claude-sonnet-5-5`) when `ANTHROPIC_API_KEY` is set, else Gemini | Your prompt was written for Claude; structured outputs return JSON directly. |
-| Pipeline host language | Python 3.12 managed with `uv` | yt-dlp, osxphotos and Playwright are first-class in Python; one language for the host and the Mac agent. |
-| Media processing | ffmpeg | Proxies, thumbnails, trims, take checks. |
-| Stock footage | Pexels API | Free, 200 requests/hour, 20,000/month; cached. |
-| Preview cut (optional) | HyperFrames | Apache 2.0, HTML-based, no company-size licence limit. Replaces Remotion. |
+| Web framework | Next.js 16 (App Router), React 19, Tailwind 4, `output: "standalone"` | A small Node server in Docker. Cache Components is off: every screen is private and per-user. |
+| Auth | Clerk, single owner via `OWNER_USER_ID` | Unchanged. |
+| Database | Shared PostgreSQL 17, Drizzle ORM, `postgres` driver | One Postgres for the homelab; typed tables with jsonb for nested data; migrations in `web/drizzle`, applied on start. |
+| Media | Immich v3 API | It already backs up, thumbnails, transcodes and searches every photo and video; no second copy. |
+| Video understanding | Frames every 1.5 s (max 16) + Whisper transcript → vision model | Works with any local vision model; no video-capable cloud model needed. |
+| Models | OpenAI-compatible chat API: AI box first, OpenRouter fallback, per role | Local by default, cloud when the box is off or busy. |
+| Transcription | faster-whisper on the K8 Plus CPU (`small`, int8), or an OpenAI-compatible server (`WHISPER_URL`) | Reels are short; the AI box can take it over later. |
+| Worker language | Python 3.12 with `uv` | yt-dlp, faster-whisper and ffmpeg tooling. |
+| Stock footage | Pexels API | Free, cached 30 days. |
 
 ## 3. Web app
 
@@ -61,55 +63,40 @@ flowchart LR
 - Callers:
   - `owner`: your Clerk session; the user ID must equal `OWNER_USER_ID`.
   - `shortcut`: header `X-Reel-Token: <SHORTCUT_TOKEN>`.
-  - `agent`: header `X-Reel-Token: <AGENT_TOKEN>`.
-  - `host`: header `X-Reel-Token: <HOST_TOKEN>`.
+  - `host` (the worker): header `X-Reel-Token: <HOST_TOKEN>`.
 - Tokens use `X-Reel-Token`, not `Authorization`, because Clerk reads `Authorization` as its own session token. Comparison is constant-time.
-- Unexpected errors return a generic message; details go to Vercel logs.
+- Unexpected errors return a generic message; details go to the container logs.
 
-### 3.2 Uploads — Done (through the storage service)
+### 3.2 The library is Immich — Done
 
-ShotListed's upload routes are thin proxies to `r2-storage`. They keep their URLs and request shapes, so the browser, the Shortcut and the Mac agent only ever call ShotListed. Each route checks the caller (Clerk session or `X-Reel-Token`), adds what ShotListed decides, and forwards through the connector (§5):
+`src/lib/immich.ts` (server-only) and `src/lib/immich-rules.ts` (pure):
 
-- `purpose` becomes a storage collection: `library` → `library`, `final-cut` → `finals`;
-- final cuts get `kinds: ["video"]` and `maxBytes` 500 MB;
-- `origin` (`phone-upload`, `mac-photos`, `shortcut`) is stored as metadata;
-- Mac uploads must carry the Photos UUID (`externalId`).
-
-Browser side (`src/lib/upload-client.ts`):
-
-- Hashes each file first: SHA-256 with `hash-wasm` (`src/lib/media/hash.ts`), reading `file.slice()` 8 MiB at a time, so a multi-GB video never sits in memory. One file is hashed at a time; uploads run 3 at once. The row shows **Checking** with a percentage. Retry reuses the hash. Hashing runs on the main thread between chunks; move it to a Web Worker only if the page stutters on your phone. Measure the time for a 1 GB video on first deploy.
-- `POST /api/media/uploads` with name, type, size and `contentHash`. Replies: `single` (one PUT, files up to 64 MB), `multipart` (8 MiB parts), `duplicate` (same bytes already in that collection, from any device), or `resume` (an unfinished upload of the same file, with the parts R2 already has).
-- Multipart: part URLs in batches of 20, 4 parts at a time per file, each retried up to 3 times. Each part's `ETag` is read from the response, so the bucket's CORS rule must expose it.
-- `resume`: `planResume` (`src/lib/media/resume.ts`) keeps listed parts of the right size, counts them into the progress bar, sends only the missing ones and completes with all of them.
-- A failed upload is kept, so **Retry** or picking the file again resumes. ✕ (cancel) deletes it.
-- `GET /api/media/uploads/{id}` returns the resume state, for the Mac agent, which keeps the asset ID between retries.
-
-What storage does with it (rules in the storage repo's `docs/TRD.md` §6): checks the type and size; finds duplicates by Photos UUID, then by hash within the collection; attaches the Mac's Photos UUID to an item the phone uploaded first (`adopted: true`); resumes unfinished uploads on the same item; checks the stored size with R2 on completion; removes uploads untouched for 24 hours.
-
-Different files of the same shot (a JPEG from Safari and the HEIC from the Mac) are ShotListed's job: §4.1.
+- Listing: `POST /api/search/metadata` with `order: desc`, `visibility: timeline` (so archived, hidden and locked items stay out), an optional `type` and, with `IMMICH_LIBRARY_ALBUM_ID`, `albumIds`. Paging uses Immich's own `nextPage`.
+- Search: `POST /api/search/smart` (CLIP), same filters.
+- Durations: v3 sends milliseconds (`duration: number | null`); older servers sent `"H:MM:SS.ffffff"`; both are read.
+- Media: `/api/media/assets/{id}/{thumbnail|preview|video|original}` proxies Immich's `/assets/{id}/thumbnail?size=…`, `/video/playback` and `/original` with the server's key. `Range` passes through (videos seek, Safari plays), thumbnails are cacheable for a day. The browser never sees the key or Immich itself.
+- "Never use in plans" is the only thing ShotListed stores about an asset (`library_flags`).
+- Final cuts, takes and reels Instagram wouldn't hand over are **picked** from Immich (`ImmichPicker`), with **Upload a file** for something the phone hasn't backed up yet (`POST /api/media/upload` → Immich `POST /api/assets`).
+- Gone with the move: the uploader (hashing, multipart, resume), duplicate detection, tagging and embeddings (Immich covers backup dedup and search), the storage connector and the Mac agent.
 
 ### 3.3 Captions engine — Done
 
-Code: `src/lib/captions/`, `src/lib/finals.ts`, `src/app/api/finals/**`.
+Code: `src/lib/captions/`, `src/lib/finals.ts`, `src/app/api/finals/**`, worker `pipeline/pipeline/finals.py`.
 
-1. **Watch:** the final cut is read from storage and uploaded to Gemini's Files API; the run waits until the file is `ACTIVE`.
-2. **Describe:** Gemini returns structured JSON (`descriptionSchema` in `engine.ts`; prompt `DESCRIBE_SYSTEM`). The Gemini file is deleted afterwards.
-3. **Captions:** the system prompt is your prompt, then your content history, then a short engine contract (`ENGINE_CONTRACT`) that maps Section 8 to JSON fields. The reply schema is closed (`additionalProperties: false`, no min/max) so both Claude and Gemini accept it. Code then enforces:
-   - at most 3 options;
-   - at most 5 hashtags, cleaned and deduped;
-   - stray hashtags moved out of the text;
-   - recommended option clamped to a valid one.
+1. **Watch** (worker, job `describe-final`): downloads the original from Immich, takes a JPEG frame every 1.5 s (at most 16, spread evenly, each labelled with its time) and a Whisper transcript with timestamps. A reel without an audio track skips Whisper; a failed transcript doesn't stop the description.
+2. **Describe** (worker): [`prompts/describe-reel.md`](../prompts/describe-reel.md) v2 on the vision model; the web app validates the reply with `descriptionSchema` (`POST /api/host/finals/{id}/described`). The worker reports both steps through `POST /api/host/finals/{id}/steps`.
+3. **Review** (you), unless turned off.
+4. **Captions** (web app, `after()`): your prompt, your content history and a short engine contract, on the writer model. Code then enforces at most 3 options, at most 5 hashtags (cleaned, deduped), stray hashtags moved out of the text, and a valid recommended option.
 
 Runs:
 
-- Steps run inside the request's `after()` on Vercel with `maxDuration = 300` seconds, which is the Hobby ceiling.
-- A step still "running" after 6 minutes is shown as failed (cut off by the timeout) and can be retried.
-- The page polls every 2 seconds while a step runs.
-- A double tap can't start two runs: the first step is marked running before the background work starts.
+- A step still "running" after 20 minutes is shown as failed and can be retried. A `describe-final` job that fails three times marks its step failed.
+- The page polls every 2 seconds while a step runs; a double tap can't start two runs.
+- Retrying from **Describe** runs the whole worker job again (frames are cheap).
 
 ### 3.3a Description check, caption drafts and feedback — Done (phase 3b)
 
-Builds on the engine above; needs nothing from the pipeline host, so it can ship before it.
+Builds on the engine above; runs in the web app.
 
 **Description check.**
 
@@ -125,7 +112,7 @@ Builds on the engine above; needs nothing from the pipeline host, so it can ship
 
 **Feedback.** Prompt and schema: [`prompts/caption-feedback.md`](../prompts/caption-feedback.md).
 
-- `POST /api/finals/{id}/feedback` with `{ draft, question? }`. One model call: Claude when `ANTHROPIC_API_KEY` is set, else Gemini. It typically takes 5–20 seconds, well inside the 300-second limit, so no background step is needed.
+- `POST /api/finals/{id}/feedback` with `{ draft, question? }`. One call to the writer model (AI box, then OpenRouter). It typically takes 5–30 seconds, so no background step is needed.
 - System prompt: your v3.0 prompt, your content history, then a short feedback contract.
 - Context: the (corrected) description, the three options, the draft, and the last 10 turns of the thread.
 - Reply, as structured JSON:
@@ -150,14 +137,15 @@ Builds on the engine above; needs nothing from the pipeline host, so it can ship
 
 Clipboard uses the Clipboard API with a textarea fallback for older iOS.
 
-### 3.5 Jobs API for the pipeline host — Done
+### 3.5 Jobs API for the worker — Done
 
-- The host never connects to Atlas directly; it uses the web app's API with `HOST_TOKEN`:
+- The worker never connects to Postgres; it uses the web app's API with `HOST_TOKEN`:
   - `POST /api/host/jobs/claim` → the next job, leased for 10 minutes;
   - `POST /api/host/jobs/{id}/heartbeat` extends the lease;
   - `POST /api/host/jobs/{id}/complete` or `/fail`.
-- Claiming is an atomic `findOneAndUpdate` on `jobs`: `queued → running`, with `leaseUntil`.
-- Expired leases go back to `queued`, up to 3 attempts.
+- Claiming is one `UPDATE … WHERE id = (SELECT … WHERE status = 'queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, so two workers never take the same job.
+- Expired leases go back to `queued`, up to 3 attempts; then `failed`, and the failure is written to what the job was about (final cut step, shared reel, take, clip pack).
+- The claim route also clears, at most hourly, finished jobs and runs and Pexels searches older than 30 days (what Mongo's TTL indexes used to do).
 - Every step writes events to `runs` (`POST /api/host/runs/{runId}/events`), which drive the live pipeline view.
 
 ### 3.6 Live pipeline view — Partly done
@@ -165,7 +153,7 @@ Clipboard uses the Clipboard API with a textarea fallback for older iOS.
 - Done: the Captions step strip.
 - A React Flow (`@xyflow/react`) diagram per run, from `runs`. It polls every 2 seconds while anything is active, and each node opens that step's output.
 
-### 3.7 Ideas and plan chat — Done (phases 8 and 8b). Plans are built in the web app's background (`after()`), not as a host job
+### 3.7 Ideas and plan chat — Done (phases 8 and 8b). Plans are built in the web app's background (`after()`), not as a worker job
 
 **One plan input for both routes.** Inspiration analysis and your own ideas both produce a **concept** with the same schema (`conceptSchema`):
 
@@ -178,7 +166,7 @@ The `plan` job takes `{ source: { kind: "inspiration" | "idea", id }, concept }`
 
 **Idea chat** (`/ideas/{id}`). Prompts: [`prompts/idea-coach.md`](../prompts/idea-coach.md), [`prompts/brief-maker.md`](../prompts/brief-maker.md), [`prompts/viability-judge.md`](../prompts/viability-judge.md), [`prompts/chat-summariser.md`](../prompts/chat-summariser.md).
 
-- `POST /api/ideas/{id}/messages` with `{ text }` → the model's reply. Claude when its key is set, else Gemini.
+- `POST /api/ideas/{id}/messages` with `{ text }` → the writer model's reply.
 - The system prompt is an idea-coach contract plus your v3.0 prompt (niche, audience, voice), your content history, and the formats of your last 10 posted plans (for freshness).
 - The coach asks questions, pushes back on weak hooks and formats you've used recently, and suggests twists. It never writes the brief until asked.
 - **Make the brief** (`POST /api/ideas/{id}/brief`) → one structured call returning a concept. You can edit it field by field, or paste a brief instead (it's parsed into the same shape and you confirm it).
@@ -193,22 +181,21 @@ The `plan` job takes `{ source: { kind: "inspiration" | "idea", id }, concept }`
   - `reorder`, `set_length`, `change_text`, `use_alternate`, `make_film_it`, `remove_shot` and `add_shot`;
   - `find_clip`, with a plain-words description of what to look for.
 - The server applies the operations that need no search at once and saves a new version (`plans.version` goes up; the previous shot list goes into `plans.history`, last 10 kept). **Undo** restores the previous version.
-- `find_clip` operations are queued as a `plan-edit` job for the pipeline host, which runs the same embedding search and grading as `plan` for that beat. The chat shows "Looking for clips…" until it finishes. Weak clips are still never placed: if nothing grades Exact or Works, the beat becomes a Film it card and the reply says so.
+- `find_clip` runs in the web app's background: Immich's smart search for the description, then the clip grader, as when the plan was built. The chat shows "Looking for clips…" until it finishes. Weak clips are still never placed: if nothing grades Exact or Works, the beat becomes a Film it card and the reply says so.
 
 ### 3.8 Prompts and models
 
-Every model call has one prompt file in [`prompts/`](../prompts/README.md), at the repo root, loaded by both the web app and the pipeline host. Each file holds the system prompt, the user message template (`{{variables}}`), the output schema (`prompts/schemas/*.json`), what code checks or overrides afterwards, and test cases. `web/tests/prompts.test.mts` checks that every file parses, that its variables are declared, and that every schema is closed and accepted by both Claude and Gemini.
+Every model call has one prompt file in [`prompts/`](../prompts/README.md), at the repo root, loaded by both the web app and the worker. Each file holds the system prompt, the user message template (`{{variables}}`), the output schema (`prompts/schemas/*.json`), what code checks or overrides afterwards, and test cases. `web/tests/prompts.test.mts` checks that every file parses, that its variables are declared, and that every schema is closed (accepted by OpenAI-style structured outputs, llama.cpp grammars and OpenRouter providers).
 
 | Prompt | Used by | Model |
 | --- | --- | --- |
-| `DESCRIBE_SYSTEM` (in `engine.ts`) | Captions: describe (§3.3) | video |
+| `describe-reel` (v2) | `describe-final` (§4) | vision, frames + transcript |
 | Your v3.0 prompt + `ENGINE_CONTRACT` (in `engine.ts`) | Captions: write (§3.3) | caption |
 | `caption-feedback` | Captions: feedback (§3.3a) | caption |
-| `library-tagger` | `index-asset` (§4) | vision |
-| `inspiration-analysis` | `analyse-inspiration` (§4) | video |
-| `viability-judge` | `analyse-inspiration`; ideas (§3.7) | caption |
-| `clip-grader` | `plan`, `plan-edit` (§4) | vision |
-| `plan-writer` | `plan` (§4) | caption |
+| `inspiration-analysis` (v2) | `analyse-inspiration` (§4) | vision, frames + transcript |
+| `viability-judge` | After `analyse-inspiration`; ideas (§3.7) | caption |
+| `clip-grader` (v2) | Building a plan, `find_clip`, clip coverage for the viability score | vision |
+| `plan-writer` | Building a plan (§3.7) | caption |
 | `plan-chat` | Plan chat (§3.7) | caption |
 | `idea-coach` | Idea chat (§3.7) | caption |
 | `brief-maker` | Make the brief, Paste a brief (§3.7) | caption |
@@ -216,7 +203,7 @@ Every model call has one prompt file in [`prompts/`](../prompts/README.md), at t
 | `take-checker` | `check-take` (§4) | vision |
 | `content-history-writer` | Board → Posted (phase 10, optional) | caption |
 
-Models: `caption` is Claude when `ANTHROPIC_API_KEY` is set, else Gemini; `video` is Gemini through the Files API; `vision` and `cheap` are `VISION_MODEL`.
+Models (`web/src/lib/models.ts`, `pipeline/pipeline/models.py`): `caption` is the **writer** role, `vision` and `cheap` the **vision** role. Each role calls an OpenAI-compatible `/chat/completions` with `response_format: json_schema`: the AI box (`LLM_BASE_URL`, `LLM_WRITER_MODEL` / `LLM_VISION_MODEL`) first, then OpenRouter (`OPENROUTER_*`) if the box is down, errors or returns something that isn't JSON. `MODEL_ROUTE_WRITER` / `MODEL_ROUTE_VISION` = `auto` | `local` | `cloud`. Replies tolerate code fences and `<think>` blocks from reasoning models, and are validated with zod.
 
 Your voice comes from Settings, never from the files:
 
@@ -227,121 +214,73 @@ That way the caption rules (five lines, hashtags, the Section 8 layout) don't le
 
 Every stored model result records `promptId` and `promptVersion`, so you can compare before and after a prompt change.
 
-## 4. Pipeline host — Done in code. Jobs: `index-asset`, `ingest-inspiration`, `analyse-inspiration`, `check-take`, `clip-pack`
+## 4. Worker — Done. Jobs: `describe-final`, `ingest-inspiration`, `analyse-inspiration`, `check-take`, `clip-pack`
 
-Oracle Cloud Always Free Arm VM (2 OCPU, 12 GB RAM, 200 GB disk) running `pipeline/` as a systemd service. It polls for jobs every 5 seconds.
+`pipeline/` in the `shotlisted-worker` container on the K8 Plus. It polls for jobs every 5 seconds and keeps the lease alive with a heartbeat thread. Data volume `/data`: downloaded reels (`inspirations/<id>.mp4`), the Whisper model, and the Instagram cookie file if used.
 
 | Job | What it does |
 | --- | --- |
-| `index-asset` | Download the original from storage. Recompute its SHA-256 and correct storage if the claimed hash differs. Read capture time, size and duration (exiftool, ffprobe) and compute perceptual hashes (§4.1). Make a 1080p H.264 SDR proxy (videos) and a 512 px thumbnail, upload both as variants. Tag with the vision model ([`prompts/library-tagger.md`](../prompts/library-tagger.md)): caption, setting, shot type, action, mood, quality, people, visible text, unusable. Embed caption, action, objects and uses. Save to `library_items`, then look for copies of the same shot (§4.1). Final cuts get a light version: hashes, duration and frame hashes only. |
-| `merge-duplicates` | Daily. Merges `duplicates` whose 7-day undo window has passed (§4.1). |
-| `ingest-inspiration` | yt-dlp with the burner's cookies: video, caption, creator, counts, audio name and ID. Store the video in storage (collection `inspirations`). |
-| `analyse-inspiration` | Gemini watches it ([`prompts/inspiration-analysis.md`](../prompts/inspiration-analysis.md)): concept (hook, beats, on-screen text, speech, format), emotion, CTA, why it works, what it needs. Then [`prompts/viability-judge.md`](../prompts/viability-judge.md) scores it and code sets the verdict. |
-| `plan` | Input: a concept from an inspiration or your own brief (§3.7). Match beats to library items (embedding search, then [`prompts/clip-grader.md`](../prompts/clip-grader.md) grades the top 5: Exact / Works / Weak / No), Pexels for stock-appropriate gaps, Film it cards for the rest. Then [`prompts/plan-writer.md`](../prompts/plan-writer.md) writes hooks, on-screen text, Film it directions, audio and edit notes. |
-| `plan-edit` | One beat from the plan chat: search and grade clips ([`prompts/clip-grader.md`](../prompts/clip-grader.md)) for a description, update the plan, post the result to the chat. |
-| `clip-pack` | Trim picks with half-second handles, name them `01_hook`, `02_…`, zip, store, link from the plan. |
-| `check-take` | ffmpeg checks (orientation, resolution, frame rate, length, darkness, shake), then the vision model ([`prompts/take-checker.md`](../prompts/take-checker.md)) compares keyframes with the card and the reference frame. Pass / Usable / Reshoot. |
-| `sync-collection` | Optional. Playwright with the burner's persistent profile on a home machine; slow scrolling, at most 50 scrolls a day. |
+| `describe-final` | Frames + transcript of your final cut from Immich, then `describe-reel` (§3.3). |
+| `ingest-inspiration` | yt-dlp with the burner's cookies: video, caption, creator, counts, audio name. Saves the video to `/data/inspirations/<id>.mp4`. |
+| `analyse-inspiration` | Frames + transcript of the downloaded reel (or of one you picked from Immich), then [`prompts/inspiration-analysis.md`](../prompts/inspiration-analysis.md) v2: concept, emotion, CTA, why it works, what it needs. The web app then scores it ([`prompts/viability-judge.md`](../prompts/viability-judge.md)); clip coverage comes from the clip grader on each beat's smart-search results. |
+| `check-take` | Downloads the take from Immich; ffmpeg checks (orientation, resolution, length, darkness), then the vision model ([`prompts/take-checker.md`](../prompts/take-checker.md)) compares three frames with the card. Pass / Usable / Reshoot. |
+| `clip-pack` | Trims each library video with half-second handles, uploads the copies to Immich as **archived** assets named `01_hook.mp4`, `02_shot.mp4`… and dated one second apart so they sort in shot order, adds photos as they are, and creates an album "ShotListed · <title> · <date>" whose description lists what's still missing. The plan links to the album. |
 
 Notes:
 
-- Embedding search: brute-force cosine similarity over `library_items` (a few thousand items) in the host. No vector database.
-- Instagram blocks data-centre IPs more often. If yt-dlp from the VM gets challenged, run `ingest-inspiration` from a home machine, or upload the reel file by hand (same flow as a final cut).
+- Matching (web app): Immich smart search returns the closest items (excluded ones filtered out); the clip grader looks at their JPEG previews and grades Exact / Works / Weak / No. Immich's small thumbnails are WebP, which llama.cpp can't read, so the grader gets previews.
+- Instagram is less suspicious of a home connection than of a data centre. If yt-dlp is still challenged, save the reel to the phone and pick it from Immich on the Inbox card.
 
-### 4.1 Recognising the same shot — Done (phase 6; Mac side phase 12)
+## 5. Data — Done
 
-Identical files never get stored twice (storage checks content hashes). This covers the rest: one shot saved as two different files, such as the HEIC the Mac exports and the JPEG Safari handed over, or a compressed and an uncompressed copy of a video.
-
-What `index-asset` records per item:
-
-- capture time from the file's metadata, with sub-seconds and time zone when present (EXIF `DateTimeOriginal`, `SubSecTimeOriginal`, `OffsetTimeOriginal`; QuickTime `creationdate` for video);
-- width and height after rotation, duration, camera model;
-- perceptual hashes (Python `imagehash`, 64-bit pHash): one for a photo; three for a video, from frames at 10%, 50% and 90%.
-
-Finding candidates: same kind, same orientation, capture times within 2 seconds, and for videos durations within 0.5 seconds. An index on `{ kind, "capture.at" }` keeps this to a handful of items.
-
-Verdict:
-
-| Verdict | Rule | What happens |
-| --- | --- | --- |
-| **Same** | Capture times match to the second, and sub-seconds match when both copies have them. Photo hash distance ≤ 4, or every video frame ≤ 6 with durations within 0.1 s. If either copy has no sub-seconds, distance must be ≤ 2 (protects burst shots, which share a second and look nearly alike). | The newer item is hidden from the Library and plans at once. **Undo** is available for 7 days, then `merge-duplicates` merges them. |
-| **Possible** | Within the candidate window and distance ≤ 12. | Both stay. The Library shows **Possible duplicates (n)**: **Merge** or **Keep both** (remembered). |
-| Different | Anything else | Nothing. |
-
-Merging:
-
-- The older item's ID is kept, so its tags, exclusions and plans stay attached. Anything that pointed at the newer item (plan shots, takes) is moved to the older one.
-- The better file wins: more pixels; then, for video, higher bitrate; then the original format (HEIC or HEVC over a converted JPEG or H.264); a tie keeps the older file.
-- ShotListed calls storage `POST /v1/assets/<older>/merge` with `keepOriginal: "from"` when the newer file is better. If the original changed, the item is re-indexed for new thumbnails and proxy.
-
-Final cuts: Edits saves its exports to your camera roll, so once the Mac syncs, final cuts would reach the library too. A library video that matches a final cut (same hash, or same duration and frame hashes) is marked **Possible: final cut** and excluded from plans until you decide.
-
-Mac mini (phase 12): before uploading, the agent calls `POST /api/agent/match` with the Photos UUID, content hash, capture time, size, duration and its own perceptual hashes. ShotListed replies:
-
-- `skip` (`already-synced`, `same-bytes`, `final-cut`): for `same-bytes`, the existing item takes the Photos UUID;
-- `skip` (`same-shot`): a **Same** match whose file is at least as good; the existing item takes the Photos UUID;
-- `upload`: no match, or the Mac's file is better (indexing then merges, keeping the Mac's file), or only a **Possible** match.
-
-## 5. Storage connector — Done
-
-- `web/src/lib/storage/client.ts`: a typed client for the `r2-storage` `/v1` API. Sends `Authorization: Bearer <STORAGE_API_KEY>`; each attempt times out after 15 seconds; `429`, `5xx` and network errors are retried twice with backoff (every call is safe to repeat); failures throw `StorageError` with the service's status and message. No Next.js imports, so `scripts/check-storage.mts` and the tests use it directly.
-- `web/src/lib/storage/connector.ts`: server-only; builds the client from env and holds the purpose-to-collection map. The key never reaches the browser.
-- `web/src/lib/http.ts`: a storage 4xx passes its message and status through (e.g. "Upload already finished"); a 5xx becomes a 502 with a generic message, details in the logs.
-- `web/src/lib/storage/types.ts` follows the storage repo's `openapi.yaml`; update both together.
-
-ShotListed never reads the storage database directly, only this API; otherwise the two repos would be one system again.
+Tables in [`DATABASE_SCHEMA.md`](DATABASE_SCHEMA.md). `web/src/lib/schema.ts` is the source of truth; `npm run db:generate` writes the next migration; `src/instrumentation.ts` applies pending migrations when the server starts (`drizzle-orm` migrator, which takes a lock, so two containers starting together are safe). Nested data (steps, captions, shots, chats, history) is jsonb, always read and written whole; appends use `jsonb ||`, and concurrent writers are kept apart by the plan `version` guard or a row lock (`SELECT … FOR UPDATE`).
 
 ## 6. Limits that shape the design
 
 | Limit | Value | Design response |
 | --- | --- | --- |
-| Vercel Hobby function duration | 300 s | Captions fit; anything longer runs on the host. |
-| Vercel Hobby use | Personal, non-commercial | Upgrade to Pro if ShotListed is ever sold. |
-| Atlas M0 | 512 MB, ~100 ops/s, 500 connections; one free cluster per project; paused after 30 days idle | ShotListed and r2-storage use separate Atlas projects, so each has its own 512 MB. Text and embeddings only (≈15 KB per item); pool size 5. |
-| R2 free tier | 10 GB, 1M writes, 10M reads/month, free egress | Store 1080p proxies; originals can be dropped after proxying. |
-| Gemini Files API | 2 GB per file, kept 48 h; URL input only up to 15 MB | Upload through the Files API; delete after describing. |
+| K8 Plus | Ryzen 7 8845HS, 32 GB, 1 TB, shared with every other service | Worker limited to 4 CPUs (`WORKER_CPUS`); Whisper `small` int8; ffmpeg `veryfast`. |
+| Cloudflare Tunnel | 100 MB request bodies on the free plan | Only the Shortcut uses the tunnel; uploads go over Tailscale. |
+| Vision models | Image count and size per request | At most 16 frames at 768 px for a reel; 5 previews per clip-grader call. |
 | Instagram | 5 hashtags, 2,200 characters | Enforced in code. |
 | Pexels | 200 requests/hour, 20,000/month | Cache by query in `stock`. |
 
 ## 7. Configuration
 
-`web/.env.example` lists every variable:
+[`deploy/.env.example`](../deploy/.env.example) lists every variable, with notes; `web/.env.example` is the same for local development.
 
-| Variable | Used for |
-| --- | --- |
-| `MONGODB_URI`, `MONGODB_DB` | Atlas |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `NEXT_PUBLIC_CLERK_SIGN_IN_URL`, `OWNER_USER_ID` | Auth |
-| `SHORTCUT_TOKEN`, `AGENT_TOKEN`, `HOST_TOKEN` | Non-browser callers |
-| `STORAGE_API_URL`, `STORAGE_API_KEY` | Connector (replaces `R2_*`) |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Video understanding |
-| `VISION_MODEL` | Cheap vision model for tagging, grading and take checks; default Gemini Flash-Lite |
-| `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | Caption writing (optional) |
-| `PEXELS_API_KEY` | Stock footage |
-
-Also `NTFY_TOPIC` (phone notifications). The pipeline host reads `REEL_STUDIO_URL`, `HOST_TOKEN`, `STORAGE_API_URL`, `STORAGE_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `PEXELS_API_KEY`, and the path to the burner's cookie file.
+| Variable | Used by | For |
+| --- | --- | --- |
+| `DATABASE_URL` (compose builds it from `DB_PASSWORD`) | web | Postgres |
+| `IMMICH_URL`, `IMMICH_API_KEY`, `IMMICH_PUBLIC_URL`, `IMMICH_LIBRARY_ALBUM_ID` | web, worker | Immich |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `NEXT_PUBLIC_CLERK_SIGN_IN_URL`, `OWNER_USER_ID` | web | Auth |
+| `SHORTCUT_TOKEN`, `HOST_TOKEN` | web, worker | Non-browser callers |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_WRITER_MODEL`, `LLM_VISION_MODEL` | web, worker | The AI box |
+| `OPENROUTER_API_KEY`, `OPENROUTER_WRITER_MODEL`, `OPENROUTER_VISION_MODEL` | web, worker | Fallback |
+| `MODEL_ROUTE_WRITER`, `MODEL_ROUTE_VISION` | web, worker | `auto` / `local` / `cloud` |
+| `WHISPER_URL`, `WHISPER_MODEL` | worker | Transcription |
+| `SHOTLISTED_URL`, `DATA_DIR`, `IG_COOKIES_FILE` | worker | Set by compose; cookies optional |
+| `PEXELS_API_KEY`, `NTFY_TOPIC`, `NTFY_URL`, `APP_URL` | web | Stock, notifications |
 
 ## 8. Testing
 
 | Layer | How | Status |
 | --- | --- | --- |
-| Pure logic (caption engine, Instagram format) | `node --test` | Done |
-| Content hash and resume planning (`tests/uploads.test.mts`: SHA-256 test vector, chunked = whole-file hash, cancelling, wrong-size parts re-sent) | `node --test` | Done |
-| Storage client (`tests/storage-client.test.mts`: key header, 4xx not retried, retries, 204s, query strings) | `node --test`, `fetch` stubbed | Done |
-| Duplicate rules, resuming, the store, S3 round trips | In the r2-storage repo (`npm test`, with moto) | Done there |
-| Feedback reply schema accepted by Claude and Gemini; code checks override model claims; suggestions apply to the draft | `node --test` with stubbed models | Done |
-| Concept schema shared by analysis and briefs; plan-chat operations apply and undo | `node --test` | Done |
-| Same-shot rules (bursts stay apart, HEIC/JPEG pair is **Same**, recompressed video is **Same**, better file wins, final-cut flag) | `pytest` with fixtures in `pipeline/tests/fixtures/duplicates` | Done |
-| Model calls | Stubbed models in tests; first live run on deploy | Done (stubbed) |
-| Connector against a running storage service | `npm run check:storage` | Done against a local storage server; deployed run Planned |
-| Pipeline host | `pytest`, with sample media in `pipeline/tests/fixtures` | Done |
-| End-to-end | Checklist in `SPLIT_GUIDE.md` §3 | Planned |
+| Pure logic (caption engine, Instagram format, plan rules, ideas, inspirations, Immich records) | `node --test` | Done |
+| Postgres: job claim with SKIP LOCKED, lease expiry and attempts, fail/requeue, cleanup, run steps | `node --test` on PGlite with the real migrations (`tests/db.test.mts`) | Done |
+| Model client: request shape, images, fallback, `<think>`/fence parsing | `node --test` and `pytest` with fake transports | Done |
+| Prompts: every file parses, variables declared, schemas closed | `node --test` | Done |
+| Worker jobs on generated video (take checks, clip-pack album, describe-final, analyse from file or Immich, ingest to the data dir) | `pytest`, network faked | Done |
+| Built server against a real Postgres, fake Immich and fake model: migrations on start, Shortcut → ingest → analyse → fail, describe-final through the real worker | Manual smoke run | Done once (December 2026) |
+| Against the real Immich, AI box and OpenRouter | First run on the K8 Plus ([`HOMELAB.md`](HOMELAB.md) §7) | Planned |
 
-Every change must pass `npm run typecheck && npm run lint && npm test && npm run build`.
+CI (`.github/workflows/images.yml`) runs typecheck, lint and both test suites, then builds and pushes the two images.
 
 ## 9. Security
 
-- Private bucket; every view is a signed link (1 hour), every upload a signed PUT (15 minutes) for one exact Content-Type.
-- No R2 credentials in ShotListed after the split; only a revocable storage API key.
+- The Immich API key lives only in the two containers; the browser gets media through ShotListed with a Clerk session. Give the key only the permissions in `deploy/.env.example`.
+- The `shotlisted` Postgres login owns only its own database.
+- Only the Shortcut needs the Cloudflare Tunnel; restrict that hostname to `POST /api/inspirations` with a Cloudflare rule ([`HOMELAB.md`](HOMELAB.md) §5). You use the app over Tailscale.
 - Tokens are long random strings (`openssl rand -hex 32`), compared in constant time.
-- The burner account's cookies live only on the machine that downloads reels.
-- AI providers receive the video and text you send; use paid tiers to keep it out of training.
+- The burner account's cookies live only in the worker's data volume.
+- With the AI box, frames and transcripts stay at home; on the OpenRouter fallback they go to whichever provider serves the model. Pin `MODEL_ROUTE_*=local` to keep everything local once the box is reliable.

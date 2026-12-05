@@ -3,8 +3,8 @@ import { timingSafeEqual } from "node:crypto";
 import { auth } from "@clerk/nextjs/server";
 import { env } from "./env";
 
-/** Who is calling: you in the browser, the iOS Shortcut, the Mac mini agent, or the pipeline host. */
-export type Caller = "owner" | "shortcut" | "agent" | "host";
+/** Who is calling: you in the browser, the iOS Shortcut, or the worker on the K8 Plus. */
+export type Caller = "owner" | "shortcut" | "host";
 
 export class HttpError extends Error {
   constructor(
@@ -26,16 +26,15 @@ export const TOKEN_HEADER = "x-reel-token";
 
 /**
  * Routes list which callers they accept. A token in X-Reel-Token is checked first so the
- * Shortcut and the agent never need a Clerk session; otherwise the Clerk user must
+ * Shortcut and the worker never need a Clerk session; otherwise the Clerk user must
  * be the single owner configured in OWNER_USER_ID.
  */
 export async function authorize(req: Request, allowed: Caller[]): Promise<Caller> {
   const token = req.headers.get(TOKEN_HEADER)?.trim();
   if (token) {
-    const { SHORTCUT_TOKEN, AGENT_TOKEN, HOST_TOKEN } = env();
+    const { SHORTCUT_TOKEN, HOST_TOKEN } = env();
     if (allowed.includes("shortcut") && sameSecret(token, SHORTCUT_TOKEN)) return "shortcut";
-    if (allowed.includes("agent") && sameSecret(token, AGENT_TOKEN)) return "agent";
-    if (allowed.includes("host") && HOST_TOKEN && sameSecret(token, HOST_TOKEN)) return "host";
+    if (allowed.includes("host") && sameSecret(token, HOST_TOKEN)) return "host";
     throw new HttpError(401, "Invalid token");
   }
 

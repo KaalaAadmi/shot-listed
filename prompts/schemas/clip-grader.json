@@ -21,6 +21,10 @@
               "no"
             ]
           },
+          "shows": {
+            "type": "string",
+            "description": "What the candidate shows, in under 12 words (it becomes the clip's label)"
+          },
           "why": {
             "type": "string",
             "description": "One sentence"
@@ -37,6 +41,7 @@
         "required": [
           "candidate",
           "grade",
+          "shows",
           "why",
           "useFromSeconds",
           "useToSeconds"

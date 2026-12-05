@@ -9,7 +9,7 @@ inputs: [creatorProfile, concept, plan, thread, message]
 ---
 # Plan chat
 
-Turns what you type on a plan ("swap 2 and 3", "I don't have a gym mirror shot, what else works?", "make it 15 seconds") into a short reply plus a list of operations. Code applies the operations and saves a new version; `find_clip` goes to the pipeline host as a `plan-edit` job.
+Turns what you type on a plan ("swap 2 and 3", "I don't have a gym mirror shot, what else works?", "make it 15 seconds") into a short reply plus a list of operations. Code applies the operations and saves a new version; `find_clip` searches Immich and runs the clip grader again in the background.
 
 ## System
 

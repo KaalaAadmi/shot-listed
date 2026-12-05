@@ -1,10 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_CONTENT_HISTORY, DEFAULT_SYSTEM_PROMPT } from "../src/lib/captions/default-voice.ts";
-import { describeForPrompt, describeVideo, writeCaptions, type ReelDescription } from "../src/lib/captions/engine.ts";
-import type { CaptionModel, ModelPart, UploadedVideo } from "../src/lib/captions/model.ts";
-
-const video: UploadedVideo = { name: "files/abc", uri: "https://example/files/abc", mimeType: "video/mp4" };
+import { describeForPrompt, descriptionSchema, writeCaptions, type ReelDescription } from "../src/lib/captions/engine.ts";
+import type { JsonModel, ModelPart } from "../src/lib/captions/model.ts";
 
 const description: ReelDescription = {
   title: "First Irish winter at 6 am",
@@ -23,33 +21,23 @@ const description: ReelDescription = {
 
 function stub(reply: unknown) {
   const calls: { system: string; parts: ModelPart[]; schema: Record<string, unknown>; temperature: number }[] = [];
-  const model: CaptionModel = {
+  const model: JsonModel = {
     label: "Stub model",
-    async uploadVideo() {
-      return video;
-    },
     async generateJson(args) {
       calls.push(args);
       return reply;
     },
-    async deleteVideo() {},
   };
   return { model, calls };
 }
 
-describe("describeVideo", () => {
-  test("sends the video first, with the creator's notes, and validates the reply", async () => {
-    const { model, calls } = stub(description);
-    const out = await describeVideo(model, video, { notes: "CTA keyword: WINTER" });
-    assert.equal(out.title, description.title);
-    assert.deepEqual(calls[0].parts[0], { video });
-    assert.match((calls[0].parts[1] as { text: string }).text, /WINTER/);
-    assert.ok(calls[0].temperature <= 0.3);
+describe("descriptionSchema", () => {
+  test("accepts a full description from the worker", () => {
+    assert.equal(descriptionSchema.parse(description).title, description.title);
   });
 
-  test("rejects a reply missing fields", async () => {
-    const { model } = stub({ title: "only a title" });
-    await assert.rejects(describeVideo(model, video, {}));
+  test("rejects a reply missing fields", () => {
+    assert.throws(() => descriptionSchema.parse({ title: "only a title" }));
   });
 });
 

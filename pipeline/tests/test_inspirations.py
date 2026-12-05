@@ -1,5 +1,9 @@
 """analyse-inspiration with fakes for the network; meta and stats text on their own."""
 
+import subprocess
+from pathlib import Path
+
+from pipeline import inspirations
 from pipeline.inspirations import analyse_inspiration, meta_of, stats_text
 
 
@@ -18,11 +22,11 @@ def test_stats_text_matches_the_web_app():
 
 
 class FakeApi:
-    def __init__(self):
-        self.events, self.result = [], None
+    def __init__(self, row):
+        self.row, self.events, self.result, self.ingested_with = row, [], None, None
 
     def inspiration(self, _id):
-        return {"url": "", "note": "love the hook", "storageAssetId": "a1", "meta": meta_of({"description": "caption text"}), "runId": "r1"}
+        return self.row
 
     def event(self, run, step, status, **kw):
         self.events.append((run, step, status))
@@ -31,23 +35,74 @@ class FakeApi:
         self.result = result
 
 
-class FakeStorage:
+class FakeImmich:
+    def __init__(self, src):
+        self.src = src
+
     def download(self, _id, dest):
-        dest.write_bytes(b"video")
-        return "x"
+        dest.write_bytes(self.src.read_bytes())
+        return dest
 
 
-class FakeGemini:
-    def watch(self, prompt, video):
-        self.prompt = prompt
-        assert video.read_bytes() == b"video"
+class FakeVision:
+    def ask(self, prompt, images, labels=None):
+        self.prompt, self.images, self.labels = prompt, images, labels
         return {"concept": {}}
 
 
-def test_analyse_sends_the_rendered_prompt_and_reports_the_result():
-    api, gemini = FakeApi(), FakeGemini()
-    analyse_inspiration({"runId": "r1", "payload": {"inspirationId": "i1"}}, api, FakeStorage(), gemini)
+def make_video(path: Path, seconds: float = 4) -> Path:
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=gray:s=360x640:d={seconds}:r=30",
+         "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-shortest", "-pix_fmt", "yuv420p", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+def fake_whisper(audio):
+    assert audio.suffix == ".wav"
+    return [{"start": 0.0, "end": 1.5, "text": "Nobody warned me"}]
+
+
+ROW = {"url": "", "note": "love the hook", "meta": meta_of({"description": "caption text"}), "runId": "r1"}
+
+
+def test_analyse_a_downloaded_reel_from_frames_and_transcript(tmp_path):
+    (tmp_path / "inspirations").mkdir()
+    make_video(tmp_path / "inspirations" / "i1.mp4")
+    api, vision = FakeApi({**ROW, "videoFile": "inspirations/i1.mp4", "immichAssetId": None}), FakeVision()
+    analyse_inspiration({"runId": "r1", "payload": {"inspirationId": "i1"}}, api, FakeImmich(None), vision, fake_whisper, tmp_path)
     assert api.result == {"concept": {}}
     assert api.events == [("r1", "Watching", "running")]
-    assert "caption text" in gemini.prompt["user"] and "love the hook" in gemini.prompt["user"]
-    assert gemini.prompt["prompt"] == "inspiration-analysis@1"
+    user = vision.prompt["user"]
+    assert "caption text" in user and "love the hook" in user and "Nobody warned me" in user and "4.0 seconds" in user
+    assert vision.prompt["prompt"] == "inspiration-analysis@2"
+    assert len(vision.images) == 3 and vision.labels[0] == "Frame at 0.7 s:"
+
+
+def test_analyse_a_reel_picked_from_immich(tmp_path):
+    src = make_video(tmp_path / "src.mp4", seconds=2)
+    api, vision = FakeApi({**ROW, "videoFile": None, "immichAssetId": "asset-1"}), FakeVision()
+    analyse_inspiration({"runId": "r1", "payload": {"inspirationId": "i1"}}, api, FakeImmich(src), vision, fake_whisper, tmp_path)
+    assert api.result == {"concept": {}}
+
+
+def test_ingest_saves_the_reel_under_the_data_dir(tmp_path, monkeypatch):
+    src = make_video(tmp_path / "dl.mp4", seconds=1)
+
+    def fake_download(url, folder, cookies):
+        dest = folder / "reel.mp4"
+        dest.write_bytes(src.read_bytes())
+        return dest, {"uploader": "gymguy", "duration": 1}
+
+    monkeypatch.setattr(inspirations, "download", fake_download)
+    calls = {}
+
+    class Api(FakeApi):
+        def ingested(self, _id, video_file, meta):
+            calls["args"] = (video_file, meta["creator"])
+
+    data = tmp_path / "data"
+    inspirations.ingest_inspiration({"runId": "r1", "payload": {"inspirationId": "i9"}}, Api({**ROW, "url": "https://instagram.com/reel/x"}), data, None)
+    assert calls["args"] == ("inspirations/i9.mp4", "gymguy")
+    assert (data / "inspirations" / "i9.mp4").read_bytes() == src.read_bytes()

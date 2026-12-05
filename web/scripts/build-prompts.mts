@@ -1,5 +1,5 @@
 // Bundles ../prompts/*.md and their schemas into src/lib/prompts.generated.json, so the app
-// never reads files at runtime (Vercel only ships what the build includes).
+// never reads prompt files at runtime (the standalone build only ships what it imports).
 //   npm run prompts       (also runs before build and test)
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 const dir = join(import.meta.dirname, "..", "..", "prompts");
 const out = join(import.meta.dirname, "..", "src", "lib", "prompts.generated.json");
 
-// Vercel may build with only web/ present; the committed bundle is used then.
+// A build with only web/ present (no ../prompts) uses the committed bundle.
 if (!existsSync(dir)) {
   console.log("../prompts not found; keeping the committed src/lib/prompts.generated.json");
   process.exit(0);

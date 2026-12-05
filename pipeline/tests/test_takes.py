@@ -1,8 +1,6 @@
 """check-take and clip-pack on real generated videos; only the network is faked."""
 
-import io
 import subprocess
-import zipfile
 from pathlib import Path
 
 from pipeline import media
@@ -46,22 +44,31 @@ class FakeApi:
         self.result = result
 
 
-class FakeStorage:
+class FakeImmich:
     def __init__(self, path):
         self.path = path
+        self.uploads, self.album = [], None
 
     def download(self, _id, dest):
         dest.write_bytes(self.path.read_bytes())
-        return "x"
+        return dest
+
+    def upload(self, path, taken_at=None, archive=True):
+        self.uploads.append((path.name, taken_at, archive, media.video_info(path)["durationS"]))
+        return f"copy-{len(self.uploads)}"
+
+    def create_album(self, name, description, asset_ids):
+        self.album = (name, description, asset_ids)
+        return "album-1"
 
 
 class FakeVision:
     def __init__(self):
         self.called = False
 
-    def tag(self, prompt, images):
+    def ask(self, prompt, images, labels=None):
         self.called = True
-        assert "Shot: x" in prompt["user"] and len(images) == 3
+        assert "Shot: x" in prompt["user"] and len(images) == 3 and len(labels) == 3
         ok = {"ok": True, "note": ""}
         return {"verdict": "usable", "matches": {"framing": {"ok": False, "note": "a bit tight"}, "subjectAction": ok}, "fix": "Step back.", "useFromSeconds": -1, "useToSeconds": 99}
 
@@ -71,7 +78,7 @@ JOB = {"payload": {"planId": "p", "shotId": "s", "assetId": "a"}}
 
 def test_a_bad_take_never_reaches_the_model(tmp_path):
     api, vision = FakeApi(), FakeVision()
-    check_take(JOB, api, FakeStorage(make_video(tmp_path / "h.mp4", "1920x1080")), vision)
+    check_take(JOB, api, FakeImmich(make_video(tmp_path / "h.mp4", "1920x1080")), vision)
     assert api.result["verdict"] == "reshoot" and "vertically" in api.result["fix"]
     assert (api.result["shotId"], api.result["assetId"]) == ("s", "a")
     assert not vision.called
@@ -79,7 +86,7 @@ def test_a_bad_take_never_reaches_the_model(tmp_path):
 
 def test_a_good_take_is_judged_and_the_range_clamped(tmp_path):
     api, vision = FakeApi(), FakeVision()
-    check_take(JOB, api, FakeStorage(make_video(tmp_path / "g.mp4", "720x1280")), vision)
+    check_take(JOB, api, FakeImmich(make_video(tmp_path / "g.mp4", "720x1280")), vision)
     assert api.result["verdict"] == "usable" and api.result["fix"] == "Step back."
     assert 0 <= api.result["useFromSeconds"] <= api.result["useToSeconds"] <= 3.1
     assert "a bit tight" in api.result["notes"]
@@ -91,32 +98,32 @@ def test_pack_names_are_numbered_and_safe():
     assert pack_name(3, "???", "jpg") == "03_shot.jpg"
 
 
-def test_clip_pack_trims_in_shot_order_and_lists_what_is_missing(tmp_path):
+def test_clip_pack_makes_an_album_in_shot_order_and_lists_what_is_missing(tmp_path):
     src = make_video(tmp_path / "src.mp4", "360x640", seconds=4)
 
     class PackApi:
         done = None
 
         def pack(self, plan):
-            clips = [{"n": 2, "name": "shot", "kind": "video", "assetId": "a", "from": 1.0, "to": 3.0}, {"n": 1, "name": "hook", "kind": "video", "assetId": "a", "from": 0, "to": 0}]
-            return {"title": "Gym Reel", "clips": clips, "missing": ["03: film this one (mirror)"]}
+            clips = [
+                {"n": 3, "name": "shot", "kind": "photo", "assetId": "photo-1", "from": 0, "to": 0},
+                {"n": 2, "name": "shot", "kind": "video", "assetId": "a", "from": 1.0, "to": 3.0},
+                {"n": 1, "name": "hook", "kind": "video", "assetId": "a", "from": 0, "to": 0},
+            ]
+            return {"title": "Gym Reel", "clips": clips, "missing": ["04: film this one (mirror)"]}
 
-        def pack_done(self, plan, asset):
-            self.done = asset
+        def pack_done(self, plan, album):
+            self.done = album
 
-    class PackStorage(FakeStorage):
-        uploaded = None
-
-        def upload(self, collection, path, content_type):
-            self.uploaded = (collection, path.name, content_type, path.read_bytes())
-            return "zip1"
-
-    api, storage = PackApi(), PackStorage(src)
-    clip_pack({"payload": {"planId": "p"}}, api, storage)
-    collection, name, ctype, data = storage.uploaded
-    assert (collection, name, ctype, api.done) == ("clip-packs", "gym-reel.zip", "application/zip", "zip1")
-    z = zipfile.ZipFile(io.BytesIO(data))
-    assert sorted(z.namelist()) == ["01_hook.mp4", "02_shot.mp4", "MISSING.txt"]
-    z.extract("02_shot.mp4", tmp_path)
-    assert 1.8 <= media.video_info(tmp_path / "02_shot.mp4")["durationS"] <= 2.3
-    assert "film this one" in z.read("MISSING.txt").decode()
+    api, immich = PackApi(), FakeImmich(src)
+    clip_pack({"payload": {"planId": "p"}}, api, immich)
+    assert api.done == "album-1"
+    names = [u[0] for u in immich.uploads]
+    assert names == ["01_hook.mp4", "02_shot.mp4"]
+    assert all(u[2] for u in immich.uploads)  # archived copies
+    assert immich.uploads[0][1] < immich.uploads[1][1]  # dated in shot order
+    assert 1.8 <= immich.uploads[1][3] <= 2.3
+    name, description, ids = immich.album
+    assert name.startswith("ShotListed · Gym Reel")
+    assert ids == ["copy-1", "copy-2", "photo-1"]
+    assert "film this one" in description

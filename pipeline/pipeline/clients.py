@@ -1,6 +1,6 @@
-"""HTTP clients for the two services the host talks to: ShotListed's host API and the storage service."""
+"""HTTP clients for the two services the worker talks to: ShotListed's /api/host routes and Immich."""
 
-import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -18,7 +18,7 @@ def _check(res: httpx.Response) -> httpx.Response:
 
 
 class HostApi:
-    """ShotListed's /api/host/* routes. The host never connects to Atlas."""
+    """ShotListed's /api/host/* routes. The worker never connects to Postgres."""
 
     def __init__(self, base: str, token: str, client: httpx.Client | None = None):
         self.base = base
@@ -47,12 +47,6 @@ class HostApi:
     def fail(self, job_id: str, error: str) -> None:
         self._call("POST", f"/jobs/{job_id}/fail", json={"error": error[:2000]})
 
-    def item(self, item_id: str) -> dict:
-        return self._call("GET", f"/items/{item_id}").json()
-
-    def indexed(self, item_id: str, result: dict) -> None:
-        self._call("POST", f"/items/{item_id}/indexed", json=result)
-
     def event(self, run_id: str | None, step: str, status: str, summary: str | None = None, error: str | None = None) -> None:
         """Moves a progress bar. Best effort: a lost event must not fail the job."""
         if not run_id:
@@ -63,15 +57,31 @@ class HostApi:
         except httpx.HTTPError:
             pass
 
+    # Final cuts (Captions screen)
+
+    def final(self, final_id: str) -> dict:
+        return self._call("GET", f"/finals/{final_id}").json()
+
+    def final_step(self, final_id: str, step: str, status: str, error: str | None = None) -> None:
+        self._call("POST", f"/finals/{final_id}/steps", json={"step": step, "status": status, **({"error": error[:2000]} if error else {})})
+
+    def described(self, final_id: str, description: dict, prompt: str) -> None:
+        # The web app may go straight on to write captions in the background; it answers first.
+        self._call("POST", f"/finals/{final_id}/described", json={"description": description, "prompt": prompt})
+
+    # Shared reels
+
     def inspiration(self, inspiration_id: str) -> dict:
         return self._call("GET", f"/inspirations/{inspiration_id}").json()
 
-    def ingested(self, inspiration_id: str, storage_asset_id: str, meta: dict) -> None:
-        self._call("POST", f"/inspirations/{inspiration_id}/ingested", json={"storageAssetId": storage_asset_id, "meta": meta})
+    def ingested(self, inspiration_id: str, video_file: str, meta: dict) -> None:
+        self._call("POST", f"/inspirations/{inspiration_id}/ingested", json={"videoFile": video_file, "meta": meta})
 
     def analysed(self, inspiration_id: str, result: dict) -> None:
-        # The web app scores the reel before it answers, which calls a model.
-        self._call("POST", f"/inspirations/{inspiration_id}/analysed", json=result, timeout=180)
+        # The web app scores the reel before it answers, which grades clips and calls the writer.
+        self._call("POST", f"/inspirations/{inspiration_id}/analysed", json=result, timeout=600)
+
+    # Plans
 
     def shot(self, plan_id: str, shot_id: str) -> dict:
         return self._call("GET", f"/plans/{plan_id}/shots/{shot_id}").json()
@@ -82,52 +92,43 @@ class HostApi:
     def pack(self, plan_id: str) -> dict:
         return self._call("GET", f"/plans/{plan_id}/pack").json()
 
-    def pack_done(self, plan_id: str, storage_asset_id: str) -> None:
-        self._call("POST", f"/plans/{plan_id}/pack", json={"storageAssetId": storage_asset_id})
+    def pack_done(self, plan_id: str, album_id: str) -> None:
+        self._call("POST", f"/plans/{plan_id}/pack", json={"albumId": album_id})
 
 
-class Storage:
-    """The r2-storage service, with this host's own key."""
+class Immich:
+    """Immich (v3) with the worker's own API key."""
 
     def __init__(self, base: str, key: str, client: httpx.Client | None = None):
         self.base = base
         self.http = client or httpx.Client(timeout=60)
-        self.headers = {"Authorization": f"Bearer {key}"}
+        self.headers = {"x-api-key": key, "Accept": "application/json"}
 
     def _call(self, method: str, path: str, **kw) -> httpx.Response:
-        return _check(self.http.request(method, f"{self.base}/v1{path}", headers=self.headers, **kw))
+        return _check(self.http.request(method, f"{self.base}/api{path}", headers=self.headers, **kw))
 
-    def download(self, asset_id: str, dest: Path) -> str:
-        """Saves the original (or the proxy, if the original was dropped); returns its SHA-256."""
-        url = self._call("POST", f"/assets/{asset_id}/url", json={}).json()["url"]
-        digest = hashlib.sha256()
-        with self.http.stream("GET", url, timeout=600) as res:
+    def download(self, asset_id: str, dest: Path) -> Path:
+        """Saves the original file."""
+        with self.http.stream("GET", f"{self.base}/api/assets/{asset_id}/original", headers=self.headers, timeout=600) as res:
             _check(res)
             with dest.open("wb") as out:
                 for chunk in res.iter_bytes(1 << 20):
-                    digest.update(chunk)
                     out.write(chunk)
-        return digest.hexdigest()
+        return dest
 
-    def upload(self, collection: str, path: Path, content_type: str) -> str:
-        """Stores a file as a new asset and returns its ID. Single PUT only; reels are far below the 64 MB multipart line."""
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        start = self._call(
-            "POST",
-            "/uploads",
-            json={"collection": collection, "filename": path.name, "contentType": content_type, "size": path.stat().st_size, "contentHash": digest},
-        ).json()
-        if start["mode"] == "duplicate":
-            return start["assetId"]
-        if start["mode"] != "single":
-            raise RuntimeError(f"this reel is too big for a single upload ({start['mode']})")  # ponytail: multipart if reels ever pass 64 MB
-        _check(self.http.put(start["url"], content=path.read_bytes(), headers=start.get("headers") or {}, timeout=600))
-        self._call("POST", f"/uploads/{start['assetId']}/complete", json={})
-        return start["assetId"]
+    def upload(self, path: Path, taken_at: datetime | None = None, archive: bool = True) -> str:
+        """Adds a file and returns its asset ID (an existing ID if Immich already has these bytes).
+        Archived by default, so clip-pack copies stay out of your timeline and out of plans."""
+        at = (taken_at or datetime.now(timezone.utc)).isoformat()
+        data = {"fileCreatedAt": at, "fileModifiedAt": at, "filename": path.name}
+        if archive:
+            data["visibility"] = "archive"
+        with path.open("rb") as f:
+            res = self.http.post(f"{self.base}/api/assets", headers=self.headers, data=data, files={"assetData": (path.name, f)}, timeout=600)
+        if res.status_code == 400 and archive:
+            return self.upload(path, taken_at, archive=False)  # a server that doesn't take `visibility` on upload
+        return _check(res).json()["id"]
 
-    def upload_variant(self, asset_id: str, name: str, content_type: str, data: bytes) -> None:
-        put = self._call(
-            "POST", f"/assets/{asset_id}/variants", json={"name": name, "contentType": content_type, "size": len(data)}
-        ).json()
-        _check(self.http.put(put["url"], content=data, headers=put.get("headers") or {}, timeout=600))
-        self._call("POST", f"/assets/{asset_id}/variants/{name}/complete")
+    def create_album(self, name: str, description: str, asset_ids: list[str]) -> str:
+        res = self._call("POST", "/albums", json={"albumName": name, "description": description, "assetIds": asset_ids})
+        return res.json()["id"]

@@ -13,7 +13,7 @@ flowchart TD
   idea["Your own idea"] --> ideachat["Idea chat → Reel brief"]
   ideachat -->|Make the plan| plan
   plan --> filmit{"Shots missing?"}
-  filmit -->|yes| shoot["Film it cards → Shoot list<br/>upload takes → checked"]
+  filmit -->|yes| shoot["Film it cards → Shoot list<br/>pick takes from Immich → checked"]
   filmit -->|no| pack["Clip pack: numbered, trimmed clips"]
   shoot --> pack
   pack --> edits["You assemble in Edits,<br/>add text and audio"]
@@ -51,32 +51,22 @@ Navigation (top bar, after sign-in): Inbox · Ideas · Plans · Shoot · Board �
 2. Not signed in → redirected to `/sign-in` (Clerk).
 3. Signed in as anyone other than `OWNER_USER_ID` → every API call returns 403.
 
-### 3.2 Add to the library — Done
+### 3.2 The library — Done (Immich)
 
-1. Library → **Add photos and videos** → pick from Photos.
-2. Each file shows a progress bar.
-   - First **Checking** with a percentage while the phone hashes the file, so identical files are caught before anything is sent.
-   - Up to 3 files upload at once.
-   - Large videos go in parts and keep going if one part fails.
-   - The screen stays awake, and leaving warns you.
-3. States per file: Waiting → percentage → **Uploaded** or **Already in library**. Failed → **Retry**; ✕ cancels.
-   - An upload that stopped (signal dropped, Safari closed) picks up where it left off when you tap **Retry** or pick the same file again. The bar starts at, say, 90% and only the rest is sent. No second copy is stored.
-4. The grid refreshes when uploads settle. The usage bar shows GB used of the 10 GB free tier.
-5. Tap an item: full preview, **Download**, **Delete** (removes it from storage, not from your phone).
+1. Turn on backup in the Immich app on your phone. Everything in your Immich timeline is the library (or only the album set in `IMMICH_LIBRARY_ALBUM_ID`).
+2. Library shows it newest first with Immich's thumbnails; Photos / Videos filter; **Load more**.
+3. Search in plain words ("gym mirror selfie"): Immich's smart search.
+4. Tap an item: the preview or the video, **Never use in plans**, **Original**.
+5. Deleting, albums, faces and duplicates are handled in Immich itself.
 
-Also: search in plain words, tag chips you can correct, "exclude from plans".
+### Picking from Immich (final cuts, takes, reels)
 
-### 3.2a Duplicates — Done
-
-1. Identical files never get in (3.2). Copies that differ as files but show the same shot are found while indexing.
-2. **Same** matches: the newer copy disappears from the grid at once. A banner says "Merged 2 copies of the same shot · Undo" and stays available under Library → **Merged** for 7 days. After that, the better file is kept and the other deleted.
-3. **Possible** matches: Library shows **Possible duplicates (n)**. Each pair is side by side with capture time, resolution and size, and a note on which file is better. Choose **Merge** (keeps the better file now) or **Keep both** (never asked again for that pair).
-4. A library video that matches a final cut shows **Possible: final cut**. It stays out of plans until you choose **Keep in library** or **Remove**.
+Wherever ShotListed needs a video of yours, **Choose…/Pick…** opens your Immich videos newest first, with search. Just exported it? Wait for the phone to back it up, or use **Upload a file**, which sends it to Immich through ShotListed (use Tailscale for big files; the Cloudflare tunnel stops at 100 MB).
 
 ### 3.3 Captions from a final cut — Done
 
-1. Captions → **Choose your final cut** → pick the export from Edits. Optionally add notes, such as what the joke is.
-2. The video uploads, then the detail page opens with three live steps: **Send to Gemini → Watch and describe → Write captions**. Each shows Running, Done with seconds taken, or Failed.
+1. Captions → **Choose your final cut** → pick the export from Immich. Optionally add notes, such as what the joke is or the song.
+2. **Write captions** opens the detail page with live steps: **Frames and transcript → Describe → Check the description → Write captions**. Each shows Running, Done with seconds taken, or Failed.
 3. Failed → the error and **Retry from here**.
 4. When done, the page shows:
    - **Description**, with **Copy description** and the shot-by-shot view;
@@ -87,7 +77,7 @@ Also: search in plain words, tag chips you can correct, "exclude from plans".
 5. Tap a card → **Your caption** editor, prefilled with the text and the hashtag line. Edits save automatically.
 6. The preview shows exactly what will paste, with counts of characters (out of 2,200) and hashtags (out of 5), and warnings.
 7. **Copy caption** → paste into Instagram as is. **Copy hashtags**; **Copy first comment** when hashtags go in the comment.
-8. **Delete video** frees storage and keeps the text; **Delete this final cut** removes everything.
+8. **Delete this final cut** forgets the description and captions; the video stays in Immich.
 
 ### 3.3a Check the description, build a draft, ask for feedback — Done (phase 3b)
 
@@ -107,7 +97,7 @@ Changes to 3.3 once this ships:
 
 ### 3.4 Settings — Done
 
-1. **Library source**: Upload from my phone / Sync from the Mac mini. Mac status (online if seen in the last 15 minutes, version, items in Photos).
+1. **Connections**: Immich (connected, version), the AI box (online, not answering, not set up), OpenRouter (key set), and which model each role uses. Changed in the homelab's `.env`, not here.
 2. **Caption voice**: Social Media Manager prompt and Content history.
    - Save, Discard changes, Restore default.
    - Add each new reel's numbers to the history after posting.
@@ -124,7 +114,8 @@ Changes to 3.3 once this ships:
 
 1. Each shared reel appears with a slim progress bar: Downloading → Watching → Scoring.
 2. The verdict: **Make now**, **Make with a twist**, or **Skip**, with score and reason.
-3. Make → the plan starts automatically. Skip → archived; **Make anyway** overrides.
+3. Instagram refused the download → **Pick the video from Immich** (save the reel to your phone first).
+4. Make → the plan starts automatically. Skip → archived; **Make anyway** overrides.
 
 ### 3.6a Your own idea — Done
 
@@ -150,8 +141,8 @@ Plans from a shared reel and from your own brief look the same.
    - or a Film it card.
 3. On-screen text per shot, each with a copy button. Audio: the inspiration's sound, link and search terms.
 4. **Shoot day** label when more than half the shots need filming.
-5. **Clip pack** status, then a download link (Photos album with the Mac).
-6. **Link final cut**: after editing, upload the export here, so captions also know the plan.
+5. **Clip pack** status, then **Open the album in Immich** (trimmed, numbered copies, archived so they stay out of your timeline).
+6. **Pick the final cut** from Immich after editing, so captions also know the plan.
 7. **Plan chat**, at the bottom of every plan. Ask for changes in plain words:
    - "swap shots 2 and 3", "make it 15 seconds", "change the text on shot 4 to …": applied at once;
    - "I don't have a gym mirror shot, what else works?": the plan looks for other clips ("Looking for clips…"), then places one graded Exact or Works, or turns the shot into a Film it card and says why.
@@ -160,18 +151,10 @@ Plans from a shared reel and from your own brief look the same.
 ### 3.8 Film it and takes — Done
 
 1. A Film it card: reference frame, shot, where, framing and lens, movement, text space, light and sound, length to record, two takes.
-2. **Upload takes** on the card, or shoot and let the next library sync offer clips recorded after the card was made.
+2. Film it, let the phone back it up to Immich, then **Pick a take** on the card.
 3. Each take is checked: **Pass** (slotted in), **Usable** (with a note), **Reshoot** (the card reopens with the fix). **Use anyway** overrides.
 4. The **Shoot list** groups open cards by location across all plans.
 
 ### 3.9 Board — Done
 
 Columns Planned → Filming → Editing → Ready to post → Posted. Marking Posted sets the date and feeds format freshness. On a plan, type the numbers, then **Draft a history entry** and **Add to history** (only when you tap) append it to Settings → Content history.
-
-### 3.10 Switch to the Mac mini — Server side Done; agent Planned
-
-1. Install the agent on the Mac and give it `AGENT_TOKEN`.
-2. It appears in Settings as Online.
-3. Choose **Sync from the Mac mini**. The agent syncs new Photos items; phone uploads still work for takes.
-4. Photos you already uploaded from the phone aren't stored again. The agent checks each one first, and ShotListed either attaches the Photos ID to the existing item, or takes the Mac's file if it's better and merges the two (3.2a). Final cuts in the camera roll are skipped.
-5. A sync that was interrupted carries on where it stopped.

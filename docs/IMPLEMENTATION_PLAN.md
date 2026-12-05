@@ -5,20 +5,21 @@
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Foundation: app, auth, database | Done |
-| 2 | Media library on R2 | Done (moved to `r2-storage` in phase 4) |
+| 2 | Media library on R2 | Done; replaced by Immich in phase 14 |
 | 3 | Captions from the final cut, on your v3.0 prompt | Done |
 | 3b | Caption drafts and feedback; check the description | Done (doesn't need the pipeline host; can ship before or with phase 5) |
-| 4 | Split storage into `r2-storage` | Done in code; deploy with phase 5 |
-| 5 | **Deploy and first live run** | In progress: deployed; Clerk check, Gemini key and the first real run remain |
-| 6 | Pipeline host and library indexing | Done in code, not tested live; VM not set up; one optional item open |
+| 4 | Split storage into `r2-storage` | Done in code; superseded by phase 14 (ShotListed no longer uses it) |
+| 5 | Deploy and first live run (Vercel) | Superseded by phase 14 |
+| 6 | Pipeline host and library indexing | Done; indexing and duplicates replaced by Immich in phase 14 |
 | 7 | Share a reel, analysis, verdict, Inbox | Done in code, not tested live |
 | 8 | Reel Plan, plan chat and the live pipeline view | Done in code, not tested live; reference frame open |
 | 8b | Your own ideas: idea chat and brief | Done in code, not tested live |
 | 9 | Film it takes, clip pack, Shoot list | Done in code, not tested live; two items open |
 | 10 | Board and closing the loop | Done in code, not tested live |
 | 11 | Collection backlog sync | To do, optional |
-| 12 | Mac mini | After Cyber Monday |
+| 12 | Mac mini | Dropped: Immich backs up the phone |
 | 13 | HyperFrames preview cut | Optional |
+| 14 | **Homelab: Immich, shared Postgres, AI box** | Done in code and smoke-tested; first run on the K8 Plus remains |
 
 ---
 
@@ -39,7 +40,7 @@
 - [x] Resuming: a stopped upload carries on (Retry or pick again) with the parts R2 has; idempotent complete; `GET /api/media/uploads/{id}` for the Mac agent
 - [x] Library screen: uploader with progress, retries, cancel, wake lock; grid; filters; preview; download; delete; usage bar
 - [x] Settings: library source switch; Mac agent heartbeat and status
-- [x] `docs/mac-agent.md` contract
+- [x] `docs/mac-agent.md` contract (removed in phase 14)
 - [x] Tests: policy, keys, S3 round trips and `listParts` against moto, hash and duplicate/resume rules
 
 ## Phase 3 — Captions (Done)
@@ -73,7 +74,7 @@ Design: TRD §3.3a; flow: APP_FLOW §3.3a.
 
 ## Phase 4 — Split storage into `r2-storage` (Done in code)
 
-Done before the first deploy, so there is no data to migrate. Details: `SPLIT_GUIDE.md`.
+Done before the first deploy, so there is no data to migrate. Details were in `SPLIT_GUIDE.md` (removed in phase 14).
 
 - [x] Build `r2-storage` (its plan, steps S1–S7): Hono on Vercel, its own MongoDB database, everything tested with moto and an in-memory store
 - [x] `web/src/lib/storage/client.ts`, `connector.ts`, `types.ts`
@@ -86,7 +87,7 @@ Done before the first deploy, so there is no data to migrate. Details: `SPLIT_GU
 - [ ] Run the storage repo's store tests against MongoDB once (`MONGODB_TEST_URI`)
 - [x] Deploy `r2-storage` and create ShotListed's key (storage plan S7)
 
-**Done when:** `check:storage` passes against the deployed service, and the phone checklist in `SPLIT_GUIDE.md` §3 passes: the same photo twice is **Already in library**, and a large video cut off with Airplane mode resumes and shows as one copy.
+**Done when:** `check:storage` passes against the deployed service, and the phone checklist in the old `SPLIT_GUIDE.md` §3 passes: the same photo twice is **Already in library**, and a large video cut off with Airplane mode resumes and shows as one copy.
 
 ## Phase 5 — Deploy and first live run
 
@@ -184,7 +185,9 @@ Design: TRD §3.7; flow: APP_FLOW §3.6a. Needs phase 8 (planning) and phase 6 (
 
 **Done when:** saving a reel to the collection on your main account shows up in the Inbox the next day.
 
-## Phase 12 — Mac mini (after Cyber Monday)
+## Phase 12 — Mac mini (dropped)
+
+Immich's phone backup does what the agent was for. Kept for the record.
 
 - [ ] `pipeline macsync` command: osxphotos reads the Photos library, skips screenshots and documents, uploads new items through ShotListed with `AGENT_TOKEN`, the Photos UUID and the content hash
 - [ ] Web: `POST /api/agent/match` (skip / upload, attaching the Photos UUID to existing items); the agent computes capture data and perceptual hashes before asking
@@ -201,3 +204,18 @@ Design: TRD §3.7; flow: APP_FLOW §3.6a. Needs phase 8 (planning) and phase 6 (
 - [ ] Job `preview-cut`; result linked from the plan
 
 **Done when:** each plan can produce a rough preview with its text in under 2 minutes.
+
+## Phase 14 — Homelab (December 2026)
+
+- [x] Postgres instead of MongoDB: Drizzle schema, migrations applied on start, job queue with `FOR UPDATE SKIP LOCKED`, hourly cleanup instead of TTL indexes; PGlite tests
+- [x] Immich instead of the storage service: Library browse and smart search, media proxied with a server-side key (Range passes through), final cuts / takes / hand-picked reels picked from Immich, upload into Immich, "never use in plans" flags
+- [x] Removed: uploader, hashing, resume, duplicates, tagging, embeddings, storage connector, Mac agent routes
+- [x] Models: one OpenAI-compatible client, AI box first and OpenRouter as fallback, per role (writer, vision); Settings shows status
+- [x] Clip grader v2 labels what each clip shows; viability clip coverage from the grader
+- [x] Worker: Immich client, `describe-final` job, frames every 1.5 s + Whisper (local faster-whisper or `WHISPER_URL`), `describe-reel` and `inspiration-analysis` v2; reels downloaded to the data volume; clip pack as an archived Immich album
+- [x] Dockerfiles, `deploy/compose.yaml` in the homelab's conventions, image workflow to GHCR
+- [x] Smoke run: built server on a real Postgres with fake Immich and model; Shortcut → ingest → analyse; `describe-final` through the real worker
+- [ ] First run on the K8 Plus against the real Immich and OpenRouter (`HOMELAB.md` §7)
+- [ ] AI box: `writer` and `vision` models behind llama-swap or LiteLLM; Whisper server; then consider `MODEL_ROUTE_*=local`
+
+**Done when:** on the K8 Plus, a final cut picked from Immich gets captions, a shared reel gets a verdict, a plan places clips from Immich and its clip pack opens as an album, all with no Vercel, Atlas or R2.

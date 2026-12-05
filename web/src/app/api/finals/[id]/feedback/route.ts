@@ -3,8 +3,6 @@ import { authorize } from "@/lib/auth";
 import { clearFeedback, giveFeedback } from "@/lib/finals";
 import { handle, readJson } from "@/lib/http";
 
-export const maxDuration = 120;
-
 const body = z.object({
   draft: z.object({
     lines: z.array(z.string().max(1000)).max(30),
