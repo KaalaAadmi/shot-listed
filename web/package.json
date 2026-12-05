@@ -17,7 +17,7 @@
     "@xyflow/react": "^12.12.1",
     "drizzle-orm": "^0.45.4",
     "geist": "^1.8.2",
-    "next": "16.4.3",
+    "next": "^16.5.0",
     "postgres": "^4.1.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -31,7 +31,7 @@
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.11",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "^16.5.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

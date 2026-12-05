@@ -1,0 +1,52 @@
+# ShotListed on the K8 Plus: the web app and the worker. Same conventions as KaalaAadmi/homelab-new
+# (copy this folder to ~/homelab/docker/shotlisted). Needs:
+#   - the shared Postgres: a "shotlisted" database and login (add the line to docker/postgres/init/10-app-databases.sh)
+#   - Immich: reached through the host's port 2283 (or on the homelab network, see IMMICH_URL in .env.example)
+#   - the Cloudflare Tunnel, for the iOS Shortcut only: public hostname → http://shotlisted-web:3000
+# You use the app over Tailscale at http://<k8plus>:3020.
+
+name: shotlisted
+
+services:
+  shotlisted-web:
+    image: ghcr.io/kaalaadmi/shot-listed-web:${SHOTLISTED_TAG:-latest}
+    container_name: shotlisted-web
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://shotlisted:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/shotlisted
+      TZ: ${TZ:-Europe/Dublin}
+    extra_hosts:
+      - host.docker.internal:host-gateway   # Immich's published port on the K8 Plus
+    ports:
+      - 3020:3000
+    networks:
+      - db
+      - homelab        # cloudflared reaches http://shotlisted-web:3000; the worker calls it too
+    restart: unless-stopped
+
+  shotlisted-worker:
+    image: ghcr.io/kaalaadmi/shot-listed-worker:${SHOTLISTED_TAG:-latest}
+    container_name: shotlisted-worker
+    env_file: .env
+    environment:
+      SHOTLISTED_URL: http://shotlisted-web:3000
+      DATA_DIR: /data
+      TZ: ${TZ:-Europe/Dublin}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      # Downloaded reels, the Whisper model (about 0.5 GB) and, if you use one, ig-cookies.txt.
+      - ${APPDATA:-${HOME}/volumes}/shotlisted:/data:Z
+    depends_on:
+      - shotlisted-web
+    networks:
+      - homelab
+    # Whisper and ffmpeg share the 8845HS with everything else; keep them from taking it all.
+    cpus: ${WORKER_CPUS:-4}
+    restart: unless-stopped
+
+networks:
+  db:
+    external: true
+  homelab:
+    external: true

@@ -1,63 +1,29 @@
-# ShotListed pipeline host
+# ShotListed worker
 
-Claims jobs from the web app and runs them: ffmpeg, perceptual hashes, tagging, embeddings. It never connects to Atlas; it talks to ShotListed's `/api/host/*` routes and to the storage service.
+Claims jobs from the web app and runs them on the K8 Plus: ffmpeg, yt-dlp, Whisper and vision-model calls. It never
+connects to Postgres; it talks to ShotListed's `/api/host/*` routes (with `HOST_TOKEN`) and to Immich (with its own API
+key).
 
-Jobs it can run today: `index-asset` (thumbnail, proxy, tags, embedding, hashes), `ingest-inspiration` (yt-dlp download of a shared reel) and `analyse-inspiration` (Gemini watches it), `check-take` (technical checks, then Gemini compares a take with its Film it card) and `clip-pack` (trimmed, numbered clips in one zip). Later phases add theirs in `pipeline/main.py`.
+| Job | What it does |
+| --- | --- |
+| `describe-final` | Downloads your final cut from Immich, takes a frame every 1.5 s (max 16) and a Whisper transcript, and has the vision model describe it (`prompts/describe-reel.md`). |
+| `ingest-inspiration` | yt-dlp downloads a shared reel to `DATA_DIR/inspirations/<id>.mp4`. |
+| `analyse-inspiration` | Frames + transcript of that reel (or one you picked from Immich), then `prompts/inspiration-analysis.md`. |
+| `check-take` | Technical checks on a take from Immich, then the vision model compares three frames with the Film it card. |
+| `clip-pack` | Trims the plan's clips, uploads archived copies to Immich, and makes an album in shot order. |
 
-## Set up (Oracle Always Free Arm VM, Ubuntu)
+Models: the AI box first (`LLM_BASE_URL`, `LLM_VISION_MODEL`), OpenRouter if it fails (`OPENROUTER_API_KEY`,
+`OPENROUTER_VISION_MODEL`); `MODEL_ROUTE_VISION` pins one. Whisper: faster-whisper on the CPU (`WHISPER_MODEL`,
+default `small`, downloaded into `DATA_DIR/models`), or an OpenAI-compatible transcription server (`WHISPER_URL`).
 
-```bash
-sudo apt install -y ffmpeg libimage-exiftool-perl git
-curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone <this repo> ~/shot-listed && cd ~/shot-listed/pipeline && uv sync
-```
+It runs as the `shotlisted-worker` container: see [`docs/HOMELAB.md`](../docs/HOMELAB.md) and
+[`deploy/.env.example`](../deploy/.env.example) for every variable.
 
-Create the host's own storage key in the **bucket-list** repo (not the Vercel one):
-
-```bash
-ADMIN_TOKEN=... npm run create-key -- --url https://<storage>.vercel.app --app shot-listed --name pipeline-host --scopes read,write,delete
-```
-
-Put `HOST_TOKEN` (`openssl rand -hex 32`) in Vercel and in `~/shot-listed/pipeline/.env`:
-
-```
-REEL_STUDIO_URL=https://<shot-listed>.vercel.app
-HOST_TOKEN=
-STORAGE_API_URL=https://<storage>.vercel.app
-STORAGE_API_KEY=rsk_...
-GEMINI_API_KEY=
-VISION_MODEL=gemini-flash-lite-latest
-GEMINI_MODEL=gemini-flash-latest
-IG_COOKIES_FILE=/home/ubuntu/ig-cookies.txt
-```
-
-`IG_COOKIES_FILE` is the burner Instagram account's cookies in Netscape format. Log in to the burner in a browser, export with a "cookies.txt" extension, and copy the file to the host (`chmod 600`). Never use your main account. Instagram often challenges data-centre IPs; if downloads fail, the Inbox offers **Upload the video instead**, or run the host from a home machine.
-
-`/etc/systemd/system/shot-listed-pipeline.service`:
-
-```ini
-[Unit]
-Description=ShotListed pipeline host
-After=network-online.target
-
-[Service]
-User=ubuntu
-WorkingDirectory=/home/ubuntu/shot-listed/pipeline
-EnvironmentFile=/home/ubuntu/shot-listed/pipeline/.env
-ExecStart=/home/ubuntu/.local/bin/uv run python -m pipeline.main
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+## Develop
 
 ```bash
-sudo systemctl enable --now shot-listed-pipeline && journalctl -u shot-listed-pipeline -f
+uv sync
+uv run pytest          # needs ffmpeg; the network is faked
+SHOTLISTED_URL=http://localhost:3000 HOST_TOKEN=... IMMICH_URL=... IMMICH_API_KEY=... \
+OPENROUTER_API_KEY=... DATA_DIR=./data uv run python -m pipeline.main
 ```
-
-To try it on your Mac first: `set -a; source .env; set +a; uv run python -m pipeline.main`.
-
-## Tests
-
-`uv run pytest` runs the real ffmpeg and Pillow code on generated files; only the network is faked. One test checks that this host renders the same `library-tagger` prompt as the web bundle.

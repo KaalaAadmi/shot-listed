@@ -1,6 +1,6 @@
 # ShotListed — Product Requirements
 
-**Owner:** Arnav · **Last updated:** 2 November 2026
+**Owner:** Arnav · **Last updated:** 5 December 2026 (moved to the homelab: Immich, shared Postgres, AI box; see `HOMELAB.md`)
 
 Status legend used in every ShotListed doc:
 
@@ -46,44 +46,40 @@ Everything below is being built unless marked otherwise. **Committed** = part of
 
 | Feature | Scope |
 | --- | --- |
-| 5.1–5.4 Library, source switch, captions, caption voice | Committed (built) |
+| 5.1, 5.3–5.4 Library (Immich), captions, caption voice | Committed (built) |
 | 5.5 Caption drafts and feedback | Committed |
-| 5.6–5.7 Library understanding, one copy of each shot | Committed |
+| 5.6 Library understanding | Committed (Immich smart search + clip grader) |
 | 5.8–5.9 Share a reel, analysis and verdict | Committed |
 | 5.10 Your own ideas | Committed |
 | 5.11–5.15 Reel Plan and plan chat, Film it, clip pack, live view, Board | Committed |
 | 5.16 Collection backlog sync | Optional (the share sheet covers the need; this adds the burner-account risk) |
 | 5.17 Preview cut | Optional |
-| Mac mini agent (in 5.2 and 5.7) | Later: after you buy the Mac |
-| Personal storage app features (storage repo, S9) | Later: a separate product |
+| Personal storage app (BucketList repo) | Later: a separate product; ShotListed no longer uses it |
 
-### 5.1 Media library — Done (files in the storage service)
+### 5.1 Media library — Done (Immich)
 
-- Upload photos and videos from the phone straight to R2; videos over 64 MB upload in parts with retries.
-- The same file is never stored twice: the phone hashes each file (SHA-256) before sending, and identical files are skipped whichever device sends them.
-- An upload that stopped part-way picks up where it left off when you tap Retry or pick the file again, without storing a second copy.
-- Grid with previews, filters (photos, videos), download and delete; usage against the 10 GB R2 free tier.
-- Files and their records live in the separate `r2-storage` service (R2 for the files, its own MongoDB database for the details). ShotListed reaches it only through its connector; from phase 6 it also keeps what it knows about each item (tags, embeddings).
+- The library is your Immich timeline (or one album you choose). The phone backs up to Immich; nothing is uploaded twice.
+- Grid with thumbnails, photos/videos filter, plain-words search (Immich smart search), play videos, open the original, and **Never use in plans**.
+- Final cuts, Film it takes and reels Instagram won't hand over are picked from Immich, with **Upload a file** for something not backed up yet.
+- Photos and videos never leave the homelab except as frames sent to OpenRouter when the AI box is unavailable.
 
-### 5.2 Library source switch — Done
+### 5.2 Library source switch — Removed
 
-- Settings → Library source: **Upload from my phone** (now) or **Sync from the Mac mini** (after Cyber Monday).
-- Server side of the Mac option is built: the agent checks in, and only syncs while the Mac is selected.
-- The Mac agent itself is **Planned**.
+Immich replaced both the phone uploader and the planned Mac mini agent.
 
 ### 5.3 Captions from the final cut — Done
 
-- Upload the reel exported from Edits.
-- Gemini watches it with sound and writes a description: hook, beats, every on-screen text overlay and any speech, verbatim.
+- Pick the reel exported from Edits (backed up to Immich).
+- The worker takes a frame every 1.5 s and a Whisper transcript; the vision model writes a description: hook, beats, every on-screen text overlay and any speech, verbatim. Music isn't heard, so name it in your notes if it matters.
 - Your **Social Media Manager prompt (v3.0)** and **Content history** write, per Section 3 of your prompt:
   - three caption options in your 5-line structure, each with 3–5 hashtags;
   - one recommended option, with the reason;
   - 4–6 keywords woven in, with where each sits;
   - honest content feedback compared with past reels;
   - Trial recommendation.
-- Claude writes the captions if an Anthropic key is set; otherwise Gemini.
+- The writer model writes the captions: the AI box, or OpenRouter when the box is off. The screen says which.
 - Pick an option, edit text and hashtags, preview, and **Copy caption** with every line break included (you can't add line breaks while posting). Blank lines survive via an invisible character; Instagram's 5-hashtag and 2,200-character limits are checked.
-- New round with direction; retry a failed step; delete the video but keep the text.
+- New round with direction; retry a failed step.
 - **Check the description** before captions are written (5.5).
 
 
@@ -105,17 +101,11 @@ The engine already shows all three options in full. This adds a way to build you
 
 ### 5.6 Library understanding — Done
 
-Every photo and clip gets a short AI description (setting, shot type, orientation, mood, quality, people count) and an embedding, so plans can search the library in plain words. Library screen gains search, tag fixing and "exclude this item".
+Plans search the library in plain words with Immich's smart search, and the clip grader looks at each candidate and says what it shows and how well it fits. No tags or embeddings of ShotListed's own.
 
-### 5.7 One copy of each shot — Done
+### 5.7 One copy of each shot — Removed
 
-- Identical files are never stored twice, from the phone, the Mac or both (storage checks content hashes).
-- The same shot saved as two different files (iOS often hands over a converted copy, while the Mac exports the original) is recognised from its capture time and how it looks:
-  - **Same**: merged automatically, keeping the better file; Undo for 7 days.
-  - **Possible**: shown under **Possible duplicates** for you to merge or keep both; never merged without you.
-- Burst photos, which share a second and look nearly alike, are never merged automatically.
-- Final cuts that reach the library through the camera roll are flagged and kept out of plans.
-- With the Mac: it skips anything ShotListed already has in an equal or better copy, and attaches its Photos ID to the existing item.
+Immich skips identical files on backup; it also has its own duplicate review. ShotListed's same-shot matching went with the storage service.
 
 ### 5.8 Share a reel — Done
 
@@ -123,7 +113,7 @@ An iOS Shortcut in the share sheet sends a reel link (and an optional note) to S
 
 ### 5.9 Inspiration analysis and verdict — Done
 
-The reel is downloaded and watched (Gemini, with sound). The analysis covers hook, beats, on-screen text, format, emotion, call to action and why it works. A **viability score** out of 100 gives Make now / Make with a twist / Skip, scored on niche fit, clip coverage, effort, format freshness (can veto) and share potential.
+The worker downloads the reel to the K8 Plus and looks at it (frames every 1.5 s and a Whisper transcript). The analysis covers hook, beats, on-screen text, format, emotion, call to action and why it works. A **viability score** out of 100 gives Make now / Make with a twist / Skip, scored on niche fit, clip coverage, effort, format freshness (can veto) and share potential.
 
 ### 5.10 Your own ideas — Done
 
@@ -156,7 +146,7 @@ Each take gets Pass, Usable or Reshoot with a specific fix. Use anyway overrides
 
 ### 5.13 Clip pack — Done
 
-Picked clips trimmed with half-second handles and numbered in order. Delivered as a zip link now; as a Photos album once the Mac mini is in place.
+Picked clips trimmed with half-second handles and numbered in order. Delivered as an Immich album (the trimmed copies are archived, so they stay out of your timeline); what's still missing is in the album description.
 
 ### 5.14 Live pipeline view — Partly done
 
@@ -177,7 +167,7 @@ A HyperFrames render of the plan with on-screen text burned in, to see the rhyth
 ## 6. Success measures
 
 - From sharing a reel, or locking a brief, to a ready plan: under 5 minutes, unattended.
-- From uploading a final cut to captions: under 2 minutes; feedback on a draft in under 20 seconds.
+- From picking a final cut to captions: under 3 minutes (longer on the CPU-only Whisper); feedback on a draft in under 20 seconds.
 - Your hands-on time per reel outside filming and editing: under 5 minutes.
 - Over time: higher share rate per reel; fewer back-to-back similar formats.
 
@@ -185,17 +175,17 @@ A HyperFrames render of the plan with on-screen text burned in, to see the rhyth
 
 | Constraint | Effect |
 | --- | --- |
-| No Instagram API for saved collections or downloads | Downloads use yt-dlp with a burner account's cookies. Against Instagram's terms; the burner can be flagged. Fallback: upload the reel file by hand. |
+| No Instagram API for saved collections or downloads | Downloads use yt-dlp with a burner account's cookies. Against Instagram's terms; the burner can be flagged. Fallback: save the reel to your phone and pick it from Immich. |
 | Instagram allows 5 hashtags per post (since December 2025) | Enforced in captions and the copy check. |
 | Music can't be attached without connecting your main account to Meta | Plans give the sound's name, link and search terms; you add it in Edits or Instagram. |
-| Free tiers | R2 10 GB; two Atlas free clusters (one each for ShotListed and storage, 512 MB each, paused after 30 idle days); two Vercel Hobby projects (personal use, 300 s functions, daily cron); Oracle VM 2 Arm cores / 12 GB. |
-| AI providers | Gemini's free tier may use your data for training; the paid tier does not. |
+| Homelab | One K8 Plus (8845HS, 32 GB, 1 TB) shared with every other service; the AI box isn't set up yet, so models fall back to OpenRouter. |
+| AI providers | The AI box keeps everything local. On the OpenRouter fallback, frames and text go to the model's provider; pin `MODEL_ROUTE_*=local` to stop that. |
 
 ## 8. Related documents
 
 - `TRD.md`: architecture and technical decisions
 - `APP_FLOW.md`: screens and flows
-- `DATABASE_SCHEMA.md`: collections and fields
+- `DATABASE_SCHEMA.md`: Postgres tables
+- `HOMELAB.md`: running it on the K8 Plus
 - `IMPLEMENTATION_PLAN.md`: phases, with what's done
-- `SPLIT_GUIDE.md`: how storage was split into its own repo, and how to check both work
 - `../prompts/README.md`: every model prompt, with its output schema and test cases
