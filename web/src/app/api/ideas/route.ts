@@ -3,8 +3,6 @@ import { authorize } from "@/lib/auth";
 import { handle, readJson } from "@/lib/http";
 import { createIdea, listIdeas, pasteBrief } from "@/lib/ideas";
 
-export const maxDuration = 120;
-
 export async function GET(req: Request) {
   return handle(async () => {
     await authorize(req, ["owner"]);

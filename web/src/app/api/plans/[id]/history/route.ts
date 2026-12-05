@@ -3,8 +3,6 @@ import { authorize } from "@/lib/auth";
 import { handle, readJson } from "@/lib/http";
 import { addToHistory, draftHistory } from "@/lib/plans";
 
-export const maxDuration = 120;
-
 /** The content-history writer drafts an entry for this posted reel. Nothing is saved. */
 export async function POST(req: Request, ctx: RouteContext<"/api/plans/[id]/history">) {
   return handle(async () => {

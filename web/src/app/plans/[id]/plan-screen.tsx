@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { copyText } from "@/lib/clipboard";
 import { isLongText, totalSeconds, type PlanShot, type PlanView } from "@/lib/plan-rules.ts";
-import { uploadFile } from "@/lib/upload-client";
+import { ImmichPicker } from "../../immich-picker";
 import { Pipeline } from "./pipeline";
 import { PostSection } from "./post-section";
 
@@ -41,10 +41,10 @@ type Clips = PlanView["clips"];
 
 function Clip({ id, clips }: { id: string; clips: Clips }) {
   const c = clips[id];
-  if (!c?.url) return <div className="flex aspect-[9/16] w-full items-center justify-center rounded-lg bg-line text-xs text-muted">No preview</div>;
-  // A video with a thumbnail shows the thumbnail; one without plays the original.
-  return c.kind === "video" && !c.thumb ? (
-    <video src={c.url} muted playsInline controls className="aspect-[9/16] w-full rounded-lg bg-line object-cover" />
+  if (!c?.url) return <div className="flex aspect-[9/16] w-full items-center justify-center rounded-lg bg-line text-xs text-muted">Not in Immich</div>;
+  // The thumbnail until you tap; then the video plays (streamed from Immich).
+  return c.kind === "video" ? (
+    <video src={`/api/media/assets/${id}/video`} poster={c.url} muted playsInline controls preload="none" className="aspect-[9/16] w-full rounded-lg bg-line object-cover" />
   ) : (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={c.url} alt="" className="aspect-[9/16] w-full rounded-lg bg-line object-cover" />
@@ -53,22 +53,9 @@ function Clip({ id, clips }: { id: string; clips: Clips }) {
 
 const VERDICT = { checking: "Checking…", pass: "Pass", usable: "Usable", reshoot: "Reshoot", failed: "Couldn't check" } as const;
 
-/** Upload a video for this card as a library item, then ask for it to be checked. */
+/** Pick the video you filmed for this card from Immich, then the worker checks it. */
 function Takes({ planId, s, act }: { planId: string; s: PlanShot; act: (fn: () => Promise<string | null>) => void }) {
-  const ref = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const upload = (file: File) =>
-    act(async () => {
-      setProgress(0);
-      try {
-        const { assetId } = await uploadFile(file, setProgress);
-        return await post(`/api/plans/${planId}/shots/${s.id}/takes`, { assetId });
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e);
-      } finally {
-        setProgress(null);
-      }
-    });
+  const attach = (assetId: string) => act(() => post(`/api/plans/${planId}/shots/${s.id}/takes`, { assetId }));
   return (
     <div className="flex flex-col gap-2">
       {s.takes.map((t) => (
@@ -86,10 +73,7 @@ function Takes({ planId, s, act }: { planId: string; s: PlanShot; act: (fn: () =
           )}
         </div>
       ))}
-      <button type="button" disabled={progress !== null} onClick={() => ref.current?.click()} className="self-start rounded-lg border border-line px-3 py-2 text-sm">
-        {progress === null ? "Upload a take" : `Uploading ${Math.round(progress * 100)}%`}
-      </button>
-      <input ref={ref} type="file" accept="video/*" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+      <ImmichPicker label="Pick a take" onPick={(a) => attach(a.id)} className="self-start rounded-lg border border-line px-3 py-2 text-sm" />
     </div>
   );
 }
@@ -297,14 +281,14 @@ export function PlanScreen({ id }: { id: string }) {
 
           <section className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-4 text-sm">
             <h2 className="font-medium">Clip pack</h2>
-            <p className="text-muted">Your clips, trimmed with a little room either side and numbered in shot order, in one zip for Edits.</p>
+            <p className="text-muted">Your clips, trimmed with a little room either side and numbered in shot order, in an Immich album. Open it on your phone and save them for Edits.</p>
             <div className="flex items-center gap-3">
               <button type="button" disabled={busy || plan.clipPack.status === "building"} onClick={() => wrap(() => post(`/api/plans/${id}/pack`))} className="rounded-lg border border-line px-3 py-2">
                 {plan.clipPack.status === "building" ? "Making it…" : plan.clipPack.status === "ready" ? "Make it again" : "Make the clip pack"}
               </button>
               {plan.clipPack.status === "ready" && plan.packUrl && (
-                <a href={plan.packUrl} className="underline">
-                  Download
+                <a href={plan.packUrl} target="_blank" rel="noreferrer" className="underline">
+                  Open the album in Immich
                 </a>
               )}
               {plan.clipPack.status === "failed" && <span className="text-bad">That didn&apos;t work. Try again.</span>}

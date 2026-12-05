@@ -1,24 +1,33 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { desc, eq, ne, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { HttpError } from "./auth";
-import { foldChat, threadText } from "./chat";
-import { collections } from "./db";
-import { captionWriter } from "./finals";
+import { HttpError } from "./auth.ts";
+import { foldChat, threadText } from "./chat.ts";
+import { appendJson, db, schema, type Patch } from "./db.ts";
 import { briefSchema, briefWarnings, checkBrief, coachSchema, firstTitle } from "./idea-rules.ts";
 import { conceptSchema, type Concept } from "./inspiration-rules.ts";
-import { judge } from "./inspirations";
-import { captionVoice, getSettings } from "./library";
-import { createPlan, recentFormats } from "./plans";
+import { judge } from "./inspirations.ts";
+import { captionVoice, getSettings } from "./library.ts";
+import { captionWriter } from "./models.ts";
+import { createPlan, recentFormats } from "./plans.ts";
 import { renderPrompt } from "./prompts.ts";
-import type { IdeaDoc } from "./types";
+import type { IdeaRow } from "./schema.ts";
+
+const { ideas } = schema;
+type IdeaDoc = IdeaRow;
+
+const set = (id: string, patch: Patch<typeof ideas>) =>
+  db().update(ideas).set({ ...patch, updatedAt: new Date() }).where(eq(ideas.id, id));
+
+/** Sets one key in the prompts jsonb without touching the others. */
+const promptKey = (key: string, value: string) => sql`${ideas.prompts} || ${JSON.stringify({ [key]: value })}::jsonb`;
 
 // Your own ideas: a chat with a coach (idea-coach), a brief made from it or pasted (brief-maker), a viability
 // score for information only, then the same plan as for a shared reel.
 
 async function load(id: string): Promise<IdeaDoc> {
-  const { ideas } = await collections();
-  const idea = await ideas.findOne({ _id: id });
+  const [idea] = await db().select().from(ideas).where(eq(ideas.id, id));
   if (!idea) throw new HttpError(404, "Not found");
   return idea;
 }
@@ -38,17 +47,20 @@ export async function getIdea(id: string): Promise<IdeaView> {
 export type IdeaSummary = { id: string; title: string; status: IdeaDoc["status"]; planId: string | null; updatedAt: string };
 
 export async function listIdeas(): Promise<IdeaSummary[]> {
-  const { ideas } = await collections();
-  const docs = await ideas.find({ status: { $ne: "dropped" } }, { projection: { messages: 0 } }).sort({ updatedAt: -1 }).limit(100).toArray();
-  return docs.map((d) => ({ id: d._id, title: d.title, status: d.status, planId: d.planId ?? null, updatedAt: d.updatedAt.toISOString() }));
+  const docs = await db()
+    .select({ id: ideas.id, title: ideas.title, status: ideas.status, planId: ideas.planId, updatedAt: ideas.updatedAt })
+    .from(ideas)
+    .where(ne(ideas.status, "dropped"))
+    .orderBy(desc(ideas.updatedAt))
+    .limit(100);
+  return docs.map((d) => ({ id: d.id, title: d.title, status: d.status, planId: d.planId ?? null, updatedAt: d.updatedAt.toISOString() }));
 }
 
 /** A new idea from your first message; the coach answers it. */
 export async function createIdea(text: string): Promise<string> {
   const id = randomUUID();
   const now = new Date();
-  const { ideas } = await collections();
-  await ideas.insertOne({ _id: id, title: firstTitle(text), status: "chatting", messages: [], createdAt: now, updatedAt: now });
+  await db().insert(ideas).values({ id, title: firstTitle(text), status: "chatting", messages: [], createdAt: now, updatedAt: now });
   await sendMessage(id, text);
   return id;
 }
@@ -61,29 +73,22 @@ export async function sendMessage(id: string, text: string): Promise<void> {
     creatorProfile: voice.creatorProfile,
     contentHistory: voice.contentHistory,
     recentFormats: await recentFormats(),
-    thread: threadText(idea.messages, idea.folded ?? 0, idea.summary),
+    thread: threadText(idea.messages, idea.folded, idea.summary ?? undefined),
     message: text,
   });
   const out = coachSchema.parse(await captionWriter().generateJson({ system: p.system, parts: [{ text: p.user }], schema: p.schema, temperature: p.temperature }));
   const at = new Date().toISOString();
-  const { ideas } = await collections();
-  await ideas.updateOne(
-    { _id: id },
-    {
-      $set: {
-        readiness: out.readiness,
-        // The brief names the idea once there is one; until then the coach's working title does.
-        ...(out.workingTitle.trim() && !idea.brief ? { title: out.workingTitle.trim().slice(0, 80) } : {}),
-        "prompts.coach": p.prompt,
-        updatedAt: new Date(),
-      },
-      $push: { messages: { $each: [{ at, role: "you" as const, text }, { at, role: "model" as const, text: out.reply }] } },
-    },
-  );
+  await set(id, {
+    readiness: out.readiness,
+    // The brief names the idea once there is one; until then the coach's working title does.
+    ...(out.workingTitle.trim() && !idea.brief ? { title: out.workingTitle.trim().slice(0, 80) } : {}),
+    prompts: promptKey("coach", p.prompt),
+    messages: appendJson(ideas.messages, [{ at, role: "you", text }, { at, role: "model", text: out.reply }]),
+  });
   after(async () => {
     const fresh = await load(id).catch(() => null);
-    const folded = fresh && (await foldChat("idea chat", fresh.messages, fresh.folded ?? 0, fresh.summary).catch(() => null));
-    if (folded) await ideas.updateOne({ _id: id }, { $set: folded });
+    const folded = fresh && (await foldChat("idea chat", fresh.messages, fresh.folded, fresh.summary ?? undefined).catch(() => null));
+    if (folded) await db().update(ideas).set(folded).where(eq(ideas.id, id));
   });
 }
 
@@ -99,21 +104,23 @@ async function brief(mode: "chat" | "pasted", material: string) {
 async function score(id: string, concept: Concept): Promise<void> {
   try {
     const { viability, prompt } = await judge(concept, "own");
-    await (await collections()).ideas.updateOne({ _id: id }, { $set: { viability, "prompts.viability": prompt } });
+    await db().update(ideas).set({ viability, prompts: promptKey("viability", prompt) }).where(eq(ideas.id, id));
   } catch (err) {
     console.error(`Scoring idea ${id} failed:`, err);
   }
 }
 
 async function saveBrief(id: string, b: Awaited<ReturnType<typeof brief>>, source: "chat" | "pasted"): Promise<void> {
-  const { ideas } = await collections();
-  await ideas.updateOne(
-    { _id: id },
-    {
-      $set: { brief: b.concept, briefSource: source, assumptions: b.assumptions, questions: b.questions, status: "briefed", title: b.concept.title.slice(0, 80), "prompts.brief": b.prompt, updatedAt: new Date() },
-      $unset: { viability: "" },
-    },
-  );
+  await set(id, {
+    brief: b.concept,
+    briefSource: source,
+    assumptions: b.assumptions,
+    questions: b.questions,
+    status: "briefed",
+    title: b.concept.title.slice(0, 80),
+    prompts: promptKey("brief", b.prompt),
+    viability: null,
+  });
   after(() => score(id, b.concept));
 }
 
@@ -122,7 +129,7 @@ export async function makeBrief(id: string): Promise<void> {
   const idea = await load(id);
   if (idea.status === "planned") throw new HttpError(409, "This idea already has a plan");
   if (!idea.messages.length) throw new HttpError(409, "Talk the idea through first");
-  await saveBrief(id, await brief("chat", threadText(idea.messages, idea.folded ?? 0, idea.summary)), "chat");
+  await saveBrief(id, await brief("chat", threadText(idea.messages, idea.folded, idea.summary ?? undefined)), "chat");
 }
 
 /** Paste a brief from anywhere: a new idea that starts at the brief. */
@@ -130,8 +137,7 @@ export async function pasteBrief(text: string): Promise<string> {
   const b = await brief("pasted", text);
   const id = randomUUID();
   const now = new Date();
-  const { ideas } = await collections();
-  await ideas.insertOne({ _id: id, title: b.concept.title.slice(0, 80), status: "chatting", messages: [], createdAt: now, updatedAt: now });
+  await db().insert(ideas).values({ id, title: b.concept.title.slice(0, 80), status: "chatting", messages: [], createdAt: now, updatedAt: now });
   await saveBrief(id, b, "pasted");
   return id;
 }
@@ -141,11 +147,7 @@ export async function editBrief(id: string, raw: unknown, questions: string[]): 
   const idea = await load(id);
   if (idea.status === "planned") throw new HttpError(409, "This idea already has a plan");
   const concept = checkBrief(conceptSchema.parse(raw));
-  const { ideas } = await collections();
-  await ideas.updateOne(
-    { _id: id },
-    { $set: { brief: concept, questions: questions.filter((q) => idea.questions?.includes(q)), title: concept.title.slice(0, 80), status: "briefed", updatedAt: new Date() }, $unset: { viability: "" } },
-  );
+  await set(id, { brief: concept, questions: questions.filter((q) => idea.questions?.includes(q)), title: concept.title.slice(0, 80), status: "briefed", viability: null });
   after(() => score(id, concept));
 }
 
@@ -159,5 +161,5 @@ export async function makePlan(id: string): Promise<string> {
 
 export async function dropIdea(id: string): Promise<void> {
   await load(id);
-  await (await collections()).ideas.updateOne({ _id: id }, { $set: { status: "dropped", updatedAt: new Date() } });
+  await set(id, { status: "dropped" });
 }

@@ -1,128 +1,93 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { IngestMode } from "@/lib/types";
 
-type Agent = {
-  machine: string;
-  version: string;
-  photosCount: number | null;
-  lastSyncAt: string | null;
-  lastSeenAt: string;
-  online: boolean;
+type Status = {
+  immich: { ok: boolean; version: string | null; error: string | null };
+  models: {
+    local: "not set" | "online" | "offline";
+    cloud: "set" | "not set";
+    writer: { route: string; local: string; cloud: string };
+    vision: { route: string; local: string; cloud: string };
+  };
 };
 
-const OPTIONS: { value: IngestMode; title: string; body: string }[] = [
-  {
-    value: "phone-upload",
-    title: "Upload from my phone",
-    body: "Pick photos and videos in the Library screen. Everything is stored in your R2 bucket.",
-  },
-  {
-    value: "mac-photos",
-    title: "Sync from the Mac mini",
-    body: "The Mac mini reads your iCloud Photos library and sends new items on its own. Phone uploads still work for Film it takes.",
-  },
-];
+const ROUTE = { auto: "AI box, then OpenRouter if it fails", local: "AI box only", cloud: "OpenRouter only" } as Record<string, string>;
 
+function Dot({ ok }: { ok: boolean | null }) {
+  return <span className={`h-2 w-2 shrink-0 rounded-full ${ok === null ? "bg-line" : ok ? "bg-ok" : "bg-bad"}`} aria-hidden />;
+}
+
+/** What ShotListed is connected to on the homelab. Changed in deploy/.env, not here. */
 export function SettingsView() {
-  const [mode, setMode] = useState<IngestMode | null>(null);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void Promise.all([fetch("/api/settings"), fetch("/api/agent/status")]).then(async ([s, a]) => {
-      if (s.ok) setMode(((await s.json()) as { ingestMode: IngestMode }).ingestMode);
-      if (a.ok) setAgents(((await a.json()) as { agents: Agent[] }).agents);
-    });
+    fetch("/api/status")
+      .then(async (r) => (r.ok ? setStatus((await r.json()) as Status) : setError("Couldn't check the connections")))
+      .catch(() => setError("Couldn't check the connections"));
   }, []);
 
-  const macOnline = agents.some((a) => a.online);
-
-  async function choose(value: IngestMode) {
-    if (value === mode) return;
-    setSaving(true);
-    setMessage(null);
-    const res = await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ingestMode: value }),
-    });
-    setSaving(false);
-    if (res.ok) {
-      setMode(value);
-      setMessage(
-        value === "mac-photos" && !macOnline
-          ? "Saved. The Mac mini hasn't checked in yet, so nothing will sync until its agent is running."
-          : "Saved.",
-      );
-    } else {
-      setMessage("Couldn't save. Try again.");
-    }
-  }
-
+  const m = status?.models;
   return (
     <div className="flex max-w-2xl flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted">
-          Choose where your library comes from. You can switch at any time; items already in the library stay.
+          Your library is Immich and the models run on the AI box, with OpenRouter as the fallback. These are set in the homelab&apos;s
+          deploy/.env; this shows what is working.
         </p>
       </div>
 
-      <fieldset className="flex flex-col gap-3" disabled={saving || mode === null}>
-        <legend className="mb-2 text-sm font-medium">Library source</legend>
-        {OPTIONS.map((o) => (
-          <label
-            key={o.value}
-            className={`flex cursor-pointer gap-3 rounded-xl border p-4 ${
-              mode === o.value ? "border-accent bg-accent-soft" : "border-line bg-surface"
-            }`}
-          >
-            <input
-              type="radio"
-              name="ingest"
-              value={o.value}
-              checked={mode === o.value}
-              onChange={() => void choose(o.value)}
-              className="mt-1 accent-[var(--accent)]"
-            />
-            <span className="flex flex-col gap-1">
-              <span className="font-medium">{o.title}</span>
-              <span className="text-sm text-muted">{o.body}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
-      {message && <p className="text-sm text-muted">{message}</p>}
+      {error && <p className="text-sm text-bad">{error}</p>}
 
       <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Mac mini</h2>
-        {agents.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-line p-4 text-sm text-muted">
-            No Mac has checked in. Once the agent is installed it will appear here.
-          </p>
-        ) : (
-          <ul className="divide-y divide-line rounded-xl border border-line bg-surface text-sm">
-            {agents.map((a) => {
-              const { online } = a;
-              return (
-                <li key={a.machine} className="flex flex-wrap items-center gap-x-4 gap-y-1 p-4">
-                  <span className={`h-2 w-2 rounded-full ${online ? "bg-ok" : "bg-line"}`} aria-hidden />
-                  <span className="font-medium">{a.machine}</span>
-                  <span className="text-muted">{online ? "Online" : "Offline"}</span>
-                  <span className="text-muted">Agent {a.version}</span>
-                  {a.photosCount !== null && <span className="text-muted">{a.photosCount} items in Photos</span>}
-                  <span className="text-muted">
-                    Last seen {new Date(a.lastSeenAt).toLocaleString()}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        <h2 className="text-sm font-medium">Connections</h2>
+        <ul className="divide-y divide-line rounded-xl border border-line bg-surface text-sm">
+          <li className="flex items-center gap-3 p-4">
+            <Dot ok={status ? status.immich.ok : null} />
+            <span className="font-medium">Immich</span>
+            <span className="min-w-0 truncate text-muted">
+              {!status ? "Checking…" : status.immich.ok ? `Connected · ${status.immich.version}` : status.immich.error}
+            </span>
+          </li>
+          <li className="flex items-center gap-3 p-4">
+            <Dot ok={m ? (m.local === "not set" ? null : m.local === "online") : null} />
+            <span className="font-medium">AI box</span>
+            <span className="text-muted">{!m ? "Checking…" : m.local === "not set" ? "Not set up yet (LLM_BASE_URL)" : m.local === "online" ? "Online" : "Not answering"}</span>
+          </li>
+          <li className="flex items-center gap-3 p-4">
+            <Dot ok={m ? (m.cloud === "set" ? true : null) : null} />
+            <span className="font-medium">OpenRouter</span>
+            <span className="text-muted">{!m ? "Checking…" : m.cloud === "set" ? "Key set" : "No key (OPENROUTER_API_KEY)"}</span>
+          </li>
+        </ul>
       </section>
+
+      {m && (
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-medium">Models</h2>
+          <ul className="divide-y divide-line rounded-xl border border-line bg-surface text-sm">
+            {(
+              [
+                ["Writer", "captions, plans, chats, scores", m.writer],
+                ["Vision", "describing reels, grading clips, checking takes", m.vision],
+              ] as const
+            ).map(([name, what, r]) => (
+              <li key={name} className="flex flex-col gap-1 p-4">
+                <span>
+                  <span className="font-medium">{name}</span> <span className="text-muted">· {what}</span>
+                </span>
+                <span className="text-muted">{ROUTE[r.route] ?? r.route}</span>
+                <span className="text-xs text-muted">
+                  AI box: {r.local} · OpenRouter: {r.cloud}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

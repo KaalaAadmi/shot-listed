@@ -1,15 +1,18 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { HttpError } from "./auth";
-import { foldChat, threadText } from "./chat";
-import { collections } from "./db";
-import { captionWriter, visionModel } from "./finals";
-import { conceptText, type Concept } from "./inspiration-rules.ts";
-import { captionVoice, getSettings, updateSettings } from "./library";
-import { nearest, viewsOf } from "./library-items";
-import { enqueue } from "./jobs";
-import { searchStock } from "./pexels";
+import { HttpError } from "./auth.ts";
+import { foldChat, threadText } from "./chat.ts";
+import { appendJson, db, schema, type Patch } from "./db.ts";
+import { gradeBeat } from "./grading.ts";
+import { findAsset, immichKind, immichLink } from "./immich.ts";
+import { assetView } from "./immich-rules.ts";
+import { conceptText } from "./inspiration-rules.ts";
+import { enqueue } from "./jobs.ts";
+import { captionVoice, getSettings, requireVideo, updateSettings } from "./library.ts";
+import { captionWriter } from "./models.ts";
+import { searchStock } from "./pexels.ts";
 import {
   addTake,
   applyOperations,
@@ -18,7 +21,6 @@ import {
   cardText,
   failTake as failTakeShot,
   overrideTake as overrideTakeShot,
-  checkGrades,
   chatSchema,
   formatsText,
   appendHistory,
@@ -41,7 +43,6 @@ import {
   withClips,
   writerSchema,
   type Alternate,
-  type Candidate,
   type ChatTurn,
   type Graded,
   type PlanDoc,
@@ -49,55 +50,52 @@ import {
   type PlanView,
 } from "./plan-rules.ts";
 import { promptStamp, renderPrompt } from "./prompts.ts";
-import { getRuns, recordStep, resetRun, startRun } from "./runs";
-import { storage } from "./storage/connector.ts";
-import type { LibraryItemDoc } from "./types";
+import { getRuns, recordStep, resetRun, startRun } from "./runs.ts";
 
-// A plan is built in the web app's background (`after()`), not on the pipeline host: matching 5–10 beats against the
-// library is a handful of model calls and finishes well inside Vercel's 300 s. docs/TRD.md §4 describes it as a host job;
-// move it there if plans ever get slower than that.
+// A plan is built in the web app's background (`after()`): matching 5–10 beats against the library is a
+// handful of model calls. The web app is a long-running container on the K8 Plus, so there is no time limit.
+
+const { plans } = schema;
+type PlanPatch = Patch<typeof plans>;
 
 export const STEPS = ["Matching clips", "Stock footage", "Writing"] as const;
 type Step = (typeof STEPS)[number];
 const SHORT: Record<string, Step> = { matching: STEPS[0], stock: STEPS[1], writing: STEPS[2] };
 export type From = keyof typeof SHORT;
 
-const CANDIDATES = 5;
-
 async function load(id: string): Promise<PlanDoc> {
-  const { plans } = await collections();
-  const plan = await plans.findOne({ _id: id });
+  const [plan] = await db().select().from(plans).where(eq(plans.id, id));
   if (!plan) throw new HttpError(404, "Not found");
   return plan;
 }
 
+const set = (id: string, patch: PlanPatch) => db().update(plans).set({ ...patch, updatedAt: new Date() }).where(eq(plans.id, id));
+
 // ---------- Where a plan's concept comes from ----------
 
-async function sourceOf(kind: PlanDoc["source"]["kind"], id: string) {
+async function sourceOf(kind: PlanDoc["sourceKind"], id: string) {
   if (kind === "idea") {
-    const { ideas } = await collections();
-    const i = await ideas.findOne({ _id: id });
+    const [i] = await db().select({ brief: schema.ideas.brief }).from(schema.ideas).where(eq(schema.ideas.id, id));
     if (!i?.brief) throw new HttpError(409, "Make the brief first");
     return { concept: i.brief, audioTitle: "", url: "", own: true };
   }
-  const { inspirations } = await collections();
-  const d = await inspirations.findOne({ _id: id });
+  const [d] = await db().select().from(schema.inspirations).where(eq(schema.inspirations.id, id));
   if (!d?.concept) throw new HttpError(409, "That reel hasn't been watched yet");
   return { concept: d.concept, audioTitle: d.meta?.audio.title ?? "", url: d.url, own: false };
 }
 
 /** Starts a plan for an inspiration or an idea and builds it in the background. */
-export async function createPlan(kind: PlanDoc["source"]["kind"], sourceId: string): Promise<string> {
-  const { plans } = await collections();
-  const existing = await plans.findOne({ "source.kind": kind, "source.id": sourceId });
-  if (existing) return existing._id;
+export async function createPlan(kind: PlanDoc["sourceKind"], sourceId: string): Promise<string> {
+  const [existing] = await db().select({ id: plans.id }).from(plans).where(and(eq(plans.sourceKind, kind), eq(plans.sourceId, sourceId)));
+  if (existing) return existing.id;
   const src = await sourceOf(kind, sourceId);
   const id = randomUUID();
   const now = new Date();
   const shots = shotsFromConcept(src.concept);
-  const plan: PlanDoc = {
-    _id: id,
-    source: { kind, id: sourceId },
+  const plan: typeof plans.$inferInsert = {
+    id,
+    sourceKind: kind,
+    sourceId,
     concept: src.concept,
     title: src.concept.title,
     format: src.concept.format,
@@ -116,7 +114,7 @@ export async function createPlan(kind: PlanDoc["source"]["kind"], sourceId: stri
     createdAt: now,
     updatedAt: now,
   };
-  await plans.insertOne(plan);
+  await db().insert(plans).values(plan);
   after(() => buildPlan(id, "matching"));
   return id;
 }
@@ -125,56 +123,20 @@ export async function createPlan(kind: PlanDoc["source"]["kind"], sourceId: stri
 export async function rerun(id: string, from: From): Promise<void> {
   const plan = await load(id);
   if (plan.build === "building") throw new HttpError(409, "Already working on this one");
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { build: "building", updatedAt: new Date() }, $unset: { error: "" } });
+  await set(id, { build: "building", error: null });
   await resetRun(plan.runId, [...STEPS]);
   for (const name of STEPS.slice(0, STEPS.indexOf(SHORT[from]))) await recordStep(plan.runId, name, { status: "done" });
   after(() => buildPlan(id, from));
 }
 
-// ---------- Matching ----------
-
-const header = (c: Concept) => `Title: ${c.title}\nFormat: ${c.format}\nHook: ${c.hook}`;
-
-async function fetchImage(url: string): Promise<string> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-  if (!res.ok) throw new Error(`Could not read a thumbnail (${res.status})`);
-  return Buffer.from(await res.arrayBuffer()).toString("base64");
-}
-
-/** The five closest library items for a description, graded by looking at them. */
-// ponytail: videos are graded on their one thumbnail, not the three frames clip-grader.md describes; add frames when grades miss.
-async function gradeBeat(concept: Concept, beat: string, seconds: number, label: string): Promise<Graded> {
-  const docs = (await nearest(beat, CANDIDATES)).filter((d: LibraryItemDoc) => d.variants.thumb);
-  if (!docs.length) return { alternates: [], best: -1 };
-  const { urls } = await storage().getUrls(docs.map((d) => ({ id: d._id, variant: "thumb" })));
-  const byId = new Map(urls.map((u) => [u.id, u.url]));
-  const candidates: Candidate[] = docs.map((d) => ({ id: d._id, label: d.tags?.caption ?? d.filename, kind: d.kind, durationS: d.durationS ?? 0 }));
-  const images = await Promise.all(docs.map((d) => fetchImage(byId.get(d._id)!)));
-  const describe = (d: LibraryItemDoc, i: number) => {
-    const q = d.tags?.quality;
-    const quality = q ? [q.sharp ? "sharp" : "soft", q.wellLit ? "well lit" : "dim", q.stable ? "steady" : "shaky"].join(", ") : "unknown";
-    const shape = d.width && d.height ? (d.width === d.height ? "square" : d.width > d.height ? "horizontal" : "vertical") : "unknown";
-    return `Candidate ${i + 1} · ${d.kind}${d.kind === "video" ? ` · ${(d.durationS ?? 0).toFixed(1)} s` : ""} · ${shape} · tagged: "${d.tags?.caption ?? d.filename}" · quality: ${quality}`;
-  };
-  const p = renderPrompt("clip-grader", { concept: header(concept), beat: `${label} · ${seconds} s · shows: ${beat}`, candidates: docs.map(describe).join("\n") });
-  const raw = await visionModel().generateJson({
-    system: p.system,
-    parts: [{ text: p.user }, ...images.flatMap((base64, i) => [{ text: `Candidate ${i + 1}:` }, { image: { mimeType: "image/jpeg", base64 } }])],
-    schema: p.schema,
-    temperature: p.temperature,
-  });
-  return checkGrades(raw, candidates, seconds);
-}
-
 // ---------- Writing ----------
 
-async function write(plan: Pick<PlanDoc, "concept" | "source" | "audio">, shots: PlanShot[]) {
+async function write(plan: Pick<PlanDoc, "concept" | "sourceKind" | "audio">, shots: PlanShot[]) {
   const voice = captionVoice(await getSettings());
   const p = renderPrompt("plan-writer", {
     creatorProfile: voice.creatorProfile,
     contentHistory: voice.contentHistory,
-    source: plan.source.kind === "inspiration" ? "Based on someone else's reel" : "My own idea",
+    source: plan.sourceKind === "inspiration" ? "Based on someone else's reel" : "My own idea",
     concept: conceptText(plan.concept),
     shots: shotsText(shots),
     audio: `Idea: ${plan.concept.audio.idea}${plan.audio.inspiration.title && plan.audio.inspiration.title !== "unknown" ? `\nOriginal sound: ${plan.audio.inspiration.title}` : ""}`,
@@ -189,8 +151,7 @@ async function fillDirections(id: string): Promise<void> {
     const plan = await load(id);
     if (!plan.shots.some((s) => s.source === "film_it" && (s.filmIt?.recordSeconds ?? 0) === 0)) return;
     const shots = applyWriting(plan.shots, await write(plan, plan.shots), true);
-    const { plans } = await collections();
-    await plans.updateOne({ _id: id, version: plan.version }, { $set: { shots, updatedAt: new Date() } });
+    await db().update(plans).set({ shots, updatedAt: new Date() }).where(and(eq(plans.id, id), eq(plans.version, plan.version)));
   } catch (err) {
     console.error(`Directions for plan ${id} failed:`, err);
   }
@@ -200,11 +161,10 @@ async function fillDirections(id: string): Promise<void> {
 
 /** Never throws: a failure is written to the plan and its run, and the screen offers Retry. */
 export async function buildPlan(id: string, from: From): Promise<void> {
-  const { plans } = await collections();
   let step: Step = SHORT[from];
   try {
     const plan = await load(id);
-    const first = !plan.prompts;
+    const first = !Object.keys(plan.prompts).length;
     let shots = from === "matching" ? shotsFromConcept(plan.concept) : plan.shots;
     const prompts: Record<string, string> = { ...plan.prompts };
 
@@ -254,33 +214,24 @@ export async function buildPlan(id: string, from: From): Promise<void> {
     const filmIt = shots.filter((s) => s.source === "film_it").length;
     await recordStep(plan.runId, step, { status: "done", summary: filmIt ? `${filmIt} to film` : "All shots covered" });
 
-    const patch = first
-      ? { shots, shootDay: isShootDay(shots) }
-      : commit(plan, shots, `Re-ran ${from}`);
-    await plans.updateOne(
-      { _id: id },
-      {
-        $set: {
-          ...patch,
-          hooks: w.hooks.slice(0, 3),
-          audio: { ...plan.audio, searchTerms: w.audio.searchTerms.length ? w.audio.searchTerms : plan.audio.searchTerms, vibe: w.audio.vibe, useInspirationSound: w.audio.useInspirationSound, note: w.audio.note },
-          editNotes: w.editNotes.slice(0, 4),
-          build: "ready",
-          prompts,
-          updatedAt: new Date(),
-        },
-        $unset: { error: "" },
-      },
-    );
-    const { inspirations, ideas } = await collections();
-    const mark = { $set: { status: "planned" as const, planId: id, updatedAt: new Date() } };
-    if (plan.source.kind === "inspiration") await inspirations.updateOne({ _id: plan.source.id }, mark);
-    else await ideas.updateOne({ _id: plan.source.id }, mark);
+    const patch = first ? { shots, shootDay: isShootDay(shots) } : commit(plan, shots, `Re-ran ${from}`);
+    await set(id, {
+      ...patch,
+      hooks: w.hooks.slice(0, 3),
+      audio: { ...plan.audio, searchTerms: w.audio.searchTerms.length ? w.audio.searchTerms : plan.audio.searchTerms, vibe: w.audio.vibe, useInspirationSound: w.audio.useInspirationSound, note: w.audio.note },
+      editNotes: w.editNotes.slice(0, 4),
+      build: "ready",
+      prompts,
+      error: null,
+    });
+    const mark = { status: "planned" as const, planId: id, updatedAt: new Date() };
+    if (plan.sourceKind === "inspiration") await db().update(schema.inspirations).set(mark).where(eq(schema.inspirations.id, plan.sourceId));
+    else await db().update(schema.ideas).set(mark).where(eq(schema.ideas.id, plan.sourceId));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Plan ${id} failed at ${step}:`, err);
-    const plan = await plans.findOne({ _id: id });
-    await plans.updateOne({ _id: id }, { $set: { build: "failed", error: message.slice(0, 300), updatedAt: new Date() } }).catch(() => undefined);
+    const plan = await load(id).catch(() => null);
+    await set(id, { build: "failed", error: message.slice(0, 300) }).catch(() => undefined);
     if (plan) await recordStep(plan.runId, step, { status: "failed", error: message }).catch(() => undefined);
   }
 }
@@ -289,34 +240,38 @@ export async function buildPlan(id: string, from: From): Promise<void> {
 
 export async function getPlan(id: string): Promise<PlanView> {
   const plan = await load(id);
-  const { items } = await collections();
   const ids = [...new Set(plan.shots.flatMap((s) => [s.libraryItemId, ...s.alternates.map((a) => a.libraryItemId), ...s.takes.map((t) => t.libraryItemId)]).filter((x): x is string => !!x))];
-  const docs = await items.find({ _id: { $in: ids } }, { projection: { embedding: 0 } }).toArray();
-  const views = await viewsOf(docs);
-  const { history, createdAt, postedAt, ...rest } = plan;
+  // Kinds come from Immich; one that was deleted there shows as a blank tile.
+  const assets = await Promise.all(ids.map((x) => findAsset(x).catch(() => null)));
+  const { history, createdAt, postedAt, updatedAt, ...rest } = plan;
+  void updatedAt;
   const steps = (await getRuns([plan.runId])).get(plan.runId) ?? [];
-  const pack = plan.clipPack.storageAssetId ? (await storage().getUrl(plan.clipPack.storageAssetId, { download: true }).catch(() => null))?.url ?? null : null;
   return {
     ...rest,
-    packUrl: pack,
+    packUrl: plan.clipPack.albumId ? immichLink(`/albums/${plan.clipPack.albumId}`) : null,
     postedAt: postedAt?.toISOString() ?? null,
     canUndo: history.length > 0,
     steps: steps.map((s) => ({ name: s.name, status: s.status, summary: s.summary ?? null, error: s.error ?? null })),
-    clips: Object.fromEntries(views.map((v) => [v.id, { url: v.url, kind: v.kind, thumb: v.thumb }])),
+    clips: Object.fromEntries(
+      ids.map((x, i) => {
+        const a = assets[i];
+        return [x, a ? { url: assetView(a, false).url, kind: immichKind(a), thumb: true } : { url: null, kind: "video" as const, thumb: false }];
+      }),
+    ),
     createdAt: createdAt.toISOString(),
   };
 }
 
 // ---------- Editing: swap, chat, undo ----------
 
-async function save(plan: PlanDoc, patch: Record<string, unknown>, turns: ChatTurn[] = []): Promise<void> {
-  const { plans } = await collections();
+async function save(plan: PlanDoc, patch: PlanPatch, turns: ChatTurn[] = []): Promise<void> {
   // The version guard stops two edits from overwriting each other.
-  const res = await plans.updateOne(
-    { _id: plan._id, version: plan.version },
-    { $set: { ...patch, updatedAt: new Date() }, ...(turns.length ? { $push: { chat: { $each: turns } } } : {}) },
-  );
-  if (!res.matchedCount) throw new HttpError(409, "The plan changed while you were doing that. Try again.");
+  const res = await db()
+    .update(plans)
+    .set({ ...patch, ...(turns.length ? { chat: appendJson(plans.chat, turns) } : {}), updatedAt: new Date() })
+    .where(and(eq(plans.id, plan.id), eq(plans.version, plan.version)))
+    .returning({ id: plans.id });
+  if (!res.length) throw new HttpError(409, "The plan changed while you were doing that. Try again.");
 }
 
 /** Tap an alternate (1-based, as in the chat) to use it: the same as use_alternate. */
@@ -333,9 +288,7 @@ export async function undo(id: string): Promise<void> {
   const plan = await load(id);
   const back = undoVersion(plan);
   if (!back) throw new HttpError(409, "Nothing to undo");
-  // Version numbers keep rising so the guard in save() still protects against stale writes.
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { ...back, updatedAt: new Date() } });
+  await set(id, back);
 }
 
 export async function sendMessage(id: string, text: string): Promise<void> {
@@ -347,14 +300,14 @@ export async function sendMessage(id: string, text: string): Promise<void> {
     creatorProfile: voice.creatorProfile,
     concept: conceptText(plan.concept),
     plan: `Version ${plan.version}\n${shotsText(plan.shots)}`,
-    thread: threadText(plan.chat, plan.folded ?? 0, plan.summary),
+    thread: threadText(plan.chat, plan.folded, plan.summary ?? undefined),
     message: text,
   });
   const out = chatSchema.parse(await captionWriter().generateJson({ system: p.system, parts: [{ text: p.user }], schema: p.schema, temperature: p.temperature }));
 
   const now = new Date();
   let reply = out.reply;
-  let patch: Record<string, unknown> = {};
+  let patch: PlanPatch = {};
   let finds: { shotId: string; description: string }[] = [];
   let applied = false;
   if (out.operations.length) {
@@ -379,8 +332,8 @@ export async function sendMessage(id: string, text: string): Promise<void> {
   after(async () => {
     const fresh = await load(id).catch(() => null);
     if (!fresh) return;
-    const folded = await foldChat("plan chat", fresh.chat, fresh.folded ?? 0, fresh.summary).catch(() => null);
-    if (folded) await (await collections()).plans.updateOne({ _id: id }, { $set: folded });
+    const folded = await foldChat("plan chat", fresh.chat, fresh.folded, fresh.summary ?? undefined).catch(() => null);
+    if (folded) await db().update(plans).set(folded).where(eq(plans.id, id));
   });
 }
 
@@ -407,25 +360,34 @@ async function runFinds(id: string, finds: { shotId: string; description: string
     } catch (err) {
       console.error(`Finding a clip for plan ${id} failed:`, err);
       message = "I couldn't search just now. Try again in a moment.";
-      const { plans } = await collections();
-      await plans.updateOne({ _id: id, "shots.id": f.shotId }, { $unset: { "shots.$.searching": "" } });
     }
     notes.push(message);
   }
-  const { plans } = await collections();
-  // Any searching flag still up (a guard that dropped the result) is cleared.
-  await plans.updateOne({ _id: id }, { $unset: { "shots.$[].searching": "" } });
-  if (notes.length) await plans.updateOne({ _id: id }, { $push: { chat: { at: new Date().toISOString(), role: "model", text: notes.join(" ") } } });
+  // Any searching flag still up (a failed search, or a guard that dropped the result) is cleared,
+  // and the outcome goes into the chat. One locked read-modify-write so a parallel edit isn't lost.
+  await db().transaction(async (tx) => {
+    const [plan] = await tx.select({ shots: plans.shots }).from(plans).where(eq(plans.id, id)).for("update");
+    if (!plan) return;
+    const shots = plan.shots.map(({ searching, ...s }) => (void searching, s));
+    const turn: ChatTurn = { at: new Date().toISOString(), role: "model", text: notes.join(" ") };
+    await tx
+      .update(plans)
+      .set({ shots, ...(notes.length ? { chat: appendJson(plans.chat, [turn]) } : {}) })
+      .where(eq(plans.id, id));
+  });
   await fillDirections(id);
 }
 
 export type PlanSummary = { id: string; title: string; format: string; status: PlanDoc["status"]; build: PlanDoc["build"]; shootDay: boolean; shots: number; filmIt: number; postedAt: string | null; updatedAt: string };
 
 export async function listPlans(): Promise<PlanSummary[]> {
-  const { plans } = await collections();
-  const docs = await plans.find({}, { projection: { chat: 0, history: 0 } }).sort({ updatedAt: -1 }).limit(100).toArray();
+  const docs = await db()
+    .select({ id: plans.id, title: plans.title, format: plans.format, status: plans.status, build: plans.build, shootDay: plans.shootDay, shots: plans.shots, postedAt: plans.postedAt, updatedAt: plans.updatedAt })
+    .from(plans)
+    .orderBy(desc(plans.updatedAt))
+    .limit(100);
   return docs.map((p) => ({
-    id: p._id,
+    id: p.id,
     title: p.title,
     format: p.format,
     status: p.status,
@@ -440,38 +402,39 @@ export async function listPlans(): Promise<PlanSummary[]> {
 
 /** The last ten posted reels' formats, for freshness checks (viability judge, idea coach). */
 export async function recentFormats(): Promise<string> {
-  const { plans } = await collections();
-  const posted = await plans.find({ postedAt: { $exists: true } }, { projection: { format: 1, title: 1, postedAt: 1 } }).sort({ postedAt: -1 }).limit(10).toArray();
+  const posted = await db()
+    .select({ format: plans.format, title: plans.title, postedAt: plans.postedAt })
+    .from(plans)
+    .where(isNotNull(plans.postedAt))
+    .orderBy(desc(plans.postedAt))
+    .limit(10);
   return formatsText(posted.map((p) => ({ format: p.format, title: p.title, postedAt: p.postedAt! })));
 }
 
 // ---------- Takes and the clip pack (phase 9) ----------
 
 /** Changes one shot without a new version, but bumps `version` so a chat edit that read the old plan can't overwrite it. */
-async function patchShot(id: string, shotId: string, fn: (s: PlanShot) => PlanShot | null, extra: Record<string, unknown> = {}): Promise<void> {
-  const { plans } = await collections();
+async function patchShot(id: string, shotId: string, fn: (s: PlanShot) => PlanShot | null, extra: PlanPatch = {}): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const plan = await load(id);
     const shot = plan.shots.find((s) => s.id === shotId);
     if (!shot) throw new HttpError(404, "No such shot");
     const next = fn(shot);
     if (!next) throw new HttpError(404, "No such take");
-    const res = await plans.updateOne(
-      { _id: id, version: plan.version },
-      { $set: { shots: plan.shots.map((s) => (s.id === shotId ? next : s)), ...extra, updatedAt: new Date() }, $inc: { version: 1 } },
-    );
-    if (res.matchedCount) return;
+    const res = await db()
+      .update(plans)
+      .set({ shots: plan.shots.map((s) => (s.id === shotId ? next : s)), ...extra, version: sql`${plans.version} + 1`, updatedAt: new Date() })
+      .where(and(eq(plans.id, id), eq(plans.version, plan.version)))
+      .returning({ id: plans.id });
+    if (res.length) return;
   }
   throw new HttpError(409, "The plan changed while you were doing that. Try again.");
 }
 
-/** You uploaded a take (a library item) for a Film it card: check it on the host. */
+/** You picked a take from Immich for a Film it card: the worker checks it. */
 export async function attachTake(id: string, shotId: string, assetId: string): Promise<void> {
   const plan = await load(id);
-  const { items } = await collections();
-  const item = await items.findOne({ _id: assetId }, { projection: { kind: 1 } });
-  if (!item) throw new HttpError(404, "That upload isn't in the library yet");
-  if (item.kind !== "video") throw new HttpError(400, "A take must be a video");
+  await requireVideo(assetId);
   await patchShot(id, shotId, (s) => addTake(s, assetId), plan.status === "planned" ? { status: "filming" } : {});
   await enqueue("check-take", { planId: id, shotId, assetId });
 }
@@ -481,7 +444,7 @@ export async function overrideTake(id: string, shotId: string, assetId: string):
   await patchShot(id, shotId, (s) => overrideTakeShot(s, assetId));
 }
 
-/** For the host's `check-take` job. */
+/** For the worker's `check-take` job. */
 export async function takeContext(id: string, shotId: string) {
   const plan = await load(id);
   const shot = plan.shots.find((s) => s.id === shotId);
@@ -489,7 +452,7 @@ export async function takeContext(id: string, shotId: string) {
   return { card: cardText(shot), seconds: shot.seconds, requiredSeconds: Math.min(shot.seconds, shot.filmIt?.recordSeconds || shot.seconds) };
 }
 
-/** The host's verdict on a take. A take that was replaced meanwhile is ignored. */
+/** The worker's verdict on a take. A take that was replaced meanwhile is ignored. */
 export async function recordTake(id: string, raw: unknown): Promise<void> {
   const r = takeResultSchema.parse(raw);
   await patchShot(id, r.shotId, (s) => (s.takes.some((t) => t.libraryItemId === r.assetId) ? applyTakeResult(s, r) : s));
@@ -501,12 +464,12 @@ export async function markTakeFailed(id: string, shotId: string, assetId: string
 
 const HANDLE_S = 0.5;
 
-/** Everything the host needs to cut the pack: library shots with half-second handles, and what is missing. */
+/** Everything the worker needs to cut the pack: library shots with half-second handles, and what is missing. */
 export async function packManifest(id: string) {
   const plan = await load(id);
-  const { items } = await collections();
   const ids = plan.shots.flatMap((s) => (s.source === "library" && s.libraryItemId ? [s.libraryItemId] : []));
-  const kinds = new Map((await items.find({ _id: { $in: ids } }, { projection: { kind: 1 } }).toArray()).map((d) => [d._id, d.kind]));
+  const found = await Promise.all(ids.map((x) => findAsset(x)));
+  const kinds = new Map(found.flatMap((a) => (a ? [[a.id, immichKind(a)] as const] : [])));
   const clips = plan.shots
     .filter((s) => s.source === "library" && s.libraryItemId)
     .map((s) => ({ n: s.n, name: s.n === 1 ? "hook" : "shot", kind: kinds.get(s.libraryItemId!) ?? "video", assetId: s.libraryItemId!, from: Math.max(0, (s.in ?? 0) - HANDLE_S), to: (s.out ?? 0) > 0 ? (s.out ?? 0) + HANDLE_S : 0 }));
@@ -520,27 +483,28 @@ export async function requestPack(id: string): Promise<void> {
   const plan = await load(id);
   if (plan.build !== "ready") throw new HttpError(409, "The plan isn't ready yet");
   if (plan.clipPack.status === "building") throw new HttpError(409, "Already making the clip pack");
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { clipPack: { status: "building" }, updatedAt: new Date() } });
+  await set(id, { clipPack: { status: "building" } });
   await enqueue("clip-pack", { planId: id });
 }
 
-export async function packDone(id: string, assetId: string): Promise<void> {
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { clipPack: { status: "ready", storageAssetId: assetId }, updatedAt: new Date() } });
+/** The pack is an album in Immich: open it on your phone and save the clips into your editor. */
+export async function packDone(id: string, albumId: string): Promise<void> {
+  await set(id, { clipPack: { status: "ready", albumId } });
 }
 
 export async function packFailed(id: string): Promise<void> {
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { clipPack: { status: "failed" }, updatedAt: new Date() } });
+  await set(id, { clipPack: { status: "failed" } });
 }
 
 export type ShootCard = { planId: string; planTitle: string; shotId: string; n: number; seconds: number; shot: string; framing: string; recordSeconds: number; takes: number; reshoot: string | null };
 
 /** Open Film it cards across plans, grouped by where they are filmed (cards with no directions yet are left out). */
 export async function shootList(): Promise<{ where: string; cards: ShootCard[] }[]> {
-  const { plans } = await collections();
-  const docs = await plans.find({ status: { $in: ["planned", "filming"] }, build: "ready" }, { projection: { title: 1, shots: 1 } }).sort({ updatedAt: -1 }).toArray();
+  const docs = await db()
+    .select({ id: plans.id, title: plans.title, shots: plans.shots })
+    .from(plans)
+    .where(and(inArray(plans.status, ["planned", "filming"]), eq(plans.build, "ready")))
+    .orderBy(desc(plans.updatedAt));
   const groups = new Map<string, { where: string; cards: ShootCard[] }>();
   for (const p of docs) {
     for (const s of p.shots) {
@@ -549,7 +513,7 @@ export async function shootList(): Promise<{ where: string; cards: ShootCard[] }
       const where = f.where.trim() || "Anywhere";
       const g = groups.get(where.toLowerCase()) ?? { where, cards: [] };
       const last = s.takes.at(-1);
-      g.cards.push({ planId: p._id, planTitle: p.title, shotId: s.id, n: s.n, seconds: s.seconds, shot: f.shot || s.beat, framing: f.framing, recordSeconds: f.recordSeconds, takes: f.takes, reshoot: last?.verdict === "reshoot" ? (last.fix ?? "Reshoot") : null });
+      g.cards.push({ planId: p.id, planTitle: p.title, shotId: s.id, n: s.n, seconds: s.seconds, shot: f.shot || s.beat, framing: f.framing, recordSeconds: f.recordSeconds, takes: f.takes, reshoot: last?.verdict === "reshoot" ? (last.fix ?? "Reshoot") : null });
       groups.set(where.toLowerCase(), g);
     }
   }
@@ -560,37 +524,30 @@ export async function shootList(): Promise<{ where: string; cards: ShootCard[] }
 
 /** Moves a plan between board columns. Posted stamps the date (for format freshness); leaving it clears the date. */
 export async function setStatus(id: string, status: PlanStatus): Promise<void> {
-  const { plans } = await collections();
-  const posted = status === "posted";
   const plan = await load(id);
-  await plans.updateOne(
-    { _id: id },
-    { $set: { status, updatedAt: new Date(), ...(posted ? { postedAt: plan.postedAt ?? new Date() } : {}) }, ...(posted ? {} : { $unset: { postedAt: "" } }) },
-  );
+  await set(id, { status, postedAt: status === "posted" ? (plan.postedAt ?? new Date()) : null });
 }
 
 /** Links a final cut to its plan (both ways) and moves the plan on to Ready to post if it was earlier. */
 export async function linkFinal(id: string, finalId: string): Promise<void> {
-  const { plans, finals } = await collections();
   const plan = await load(id);
-  if (!(await finals.updateOne({ _id: finalId }, { $set: { planId: id } })).matchedCount) throw new HttpError(404, "No such final cut");
+  const linked = await db().update(schema.finals).set({ planId: id }).where(eq(schema.finals.id, finalId)).returning({ id: schema.finals.id });
+  if (!linked.length) throw new HttpError(404, "No such final cut");
   const early: PlanStatus[] = ["planned", "filming", "editing"];
-  await plans.updateOne({ _id: id }, { $set: { finalId, updatedAt: new Date(), ...(early.includes(plan.status) ? { status: "ready" } : {}) } });
+  await set(id, { finalId, ...(early.includes(plan.status) ? { status: "ready" } : {}) });
 }
 
 /** Marks the plan Posted and keeps the numbers you typed. */
 export async function markPosted(id: string, numbers: Numbers): Promise<void> {
   await setStatus(id, "posted");
-  const { plans } = await collections();
-  await plans.updateOne({ _id: id }, { $set: { postedNumbers: numbers } });
+  await set(id, { postedNumbers: numbers });
 }
 
 /** The content-history writer's entry for a posted reel. You edit it, then tap Add to history. */
 export async function draftHistory(id: string): Promise<HistoryDraft & { prompt: string }> {
   const plan = await load(id);
   if (plan.status !== "posted") throw new HttpError(409, "Mark it Posted first");
-  const { finals } = await collections();
-  const final = plan.finalId ? await finals.findOne({ _id: plan.finalId }, { projection: { selected: 1 } }) : null;
+  const [final] = plan.finalId ? await db().select({ selected: schema.finals.selected }).from(schema.finals).where(eq(schema.finals.id, plan.finalId)) : [];
   const caption = final?.selected ? [final.selected.text, final.selected.hashtags.join(" ")].join("\n").trim() : "(not recorded)";
   const p = renderPrompt("content-history-writer", {
     contentHistory: captionVoice(await getSettings()).contentHistory,

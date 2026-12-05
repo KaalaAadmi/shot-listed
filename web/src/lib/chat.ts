@@ -1,5 +1,5 @@
 import "server-only";
-import { visionModel } from "./finals";
+import { visionModel } from "./models.ts";
 import { renderPrompt } from "./prompts.ts";
 
 // Long idea and plan chats: the oldest turns are folded into one short note (prompts/chat-summariser.md).

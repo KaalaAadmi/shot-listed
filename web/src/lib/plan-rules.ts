@@ -71,39 +71,8 @@ export type PlanStatus = "planned" | "filming" | "editing" | "ready" | "posted" 
 export type Version = { version: number; shots: PlanShot[]; at: string; reason: string };
 export type ChatTurn = { at: string; role: "you" | "model"; text: string; operations?: Op[]; version?: number };
 
-export type PlanDoc = {
-  _id: string;
-  source: { kind: "inspiration" | "idea"; id: string };
-  /** Snapshot of the concept the plan was made from. */
-  concept: Concept;
-  title: string;
-  format: string;
-  status: PlanStatus;
-  /** "building" while the plan is being made; "failed" shows Retry. */
-  build: "building" | "ready" | "failed";
-  error?: string;
-  shootDay: boolean;
-  hooks: { text: string; style: string }[];
-  shots: PlanShot[];
-  audio: { inspiration: { title: string; url: string }; searchTerms: string[]; vibe: string; useInspirationSound: boolean; note: string };
-  editNotes: string[];
-  clipPack: { status: "none" | "building" | "ready" | "failed"; storageAssetId?: string };
-  finalId?: string;
-  postedAt?: Date;
-  postedNumbers?: Numbers;
-  runId: string;
-  version: number;
-  /** The last 10 earlier shot lists, newest last, for Undo. */
-  history: Version[];
-  chat: ChatTurn[];
-  /** What the model remembers of the first `folded` chat turns. All turns stay saved for you to scroll. */
-  summary?: string;
-  folded?: number;
-  /** Prompts that wrote this plan, e.g. { writer: "plan-writer@1", grader: "clip-grader@1" }. */
-  prompts?: Record<string, string>;
-  createdAt: Date;
-  updatedAt: Date;
-};
+/** A plan as stored (lib/schema.ts). */
+export type PlanDoc = import("./schema.ts").PlanRow;
 
 const HISTORY = 10;
 const MIN_SECONDS = 6;
@@ -220,6 +189,8 @@ export const gradeSchema = z.object({
     z.object({
       candidate: z.number(),
       grade: z.enum(["exact", "works", "weak", "no"]),
+      /** What the clip shows (clip-grader v2); becomes its label. */
+      shows: z.string().default(""),
       why: z.string(),
       useFromSeconds: z.number(),
       useToSeconds: z.number(),
@@ -250,7 +221,7 @@ export function checkGrades(raw: unknown, candidates: Candidate[], shotSeconds: 
       to = clamp(g.useToSeconds, 0, c.durationS);
       if (to <= from) [from, to] = [0, Math.min(c.durationS, shotSeconds)];
     }
-    const alt: Alternate = { libraryItemId: c.id, label: c.label, fit: g.grade, why: g.why, in: round1(from), out: round1(to) };
+    const alt: Alternate = { libraryItemId: c.id, label: g.shows.trim().slice(0, 120) || c.label, fit: g.grade, why: g.why, in: round1(from), out: round1(to) };
     return [{ alt, candidate: i + 1 }];
   });
   rows.sort((a, b) => RANK[a.alt.fit] - RANK[b.alt.fit]); // stable: ties keep the search order
@@ -533,10 +504,10 @@ export function undo(plan: Pick<PlanDoc, "history">) {
 export type PlanView = Omit<PlanDoc, "history" | "createdAt" | "updatedAt" | "postedAt"> & {
   postedAt: string | null;
   canUndo: boolean;
-  /** A signed download link once the clip pack is ready. */
+  /** The clip pack's album in Immich, once it is ready. */
   packUrl: string | null;
   steps: { name: string; status: "waiting" | "running" | "done" | "needs_you" | "skipped" | "failed"; summary: string | null; error: string | null }[];
-  /** Signed links for every clip the plan mentions (placed or alternate). */
+  /** Thumbnail links for every clip the plan mentions (placed, alternate or take). */
   clips: Record<string, { url: string | null; kind: "photo" | "video"; thumb: boolean }>;
   createdAt: string;
 };

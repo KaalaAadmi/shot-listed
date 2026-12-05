@@ -5,8 +5,6 @@ import { descriptionSchema } from "@/lib/captions/engine";
 import { prepareRun, runFrom } from "@/lib/finals";
 import { handle, readJson } from "@/lib/http";
 
-export const maxDuration = 300;
-
 const body = z.object({
   /** Omit to resume at the first unfinished step; "captions" regenerates captions only. */
   from: z.enum(["watch", "describe", "review", "captions"]).optional(),

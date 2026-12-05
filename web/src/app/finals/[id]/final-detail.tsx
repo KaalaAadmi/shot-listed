@@ -18,8 +18,8 @@ import { DraftPanel } from "./draft-panel";
 import { ReviewForm } from "./review-form";
 
 const STEPS: { name: StepName; label: string; running: string }[] = [
-  { name: "watch", label: "Send to Gemini", running: "Sending the video" },
-  { name: "describe", label: "Watch and describe", running: "Watching with sound" },
+  { name: "watch", label: "Frames and transcript", running: "Pulling frames and listening" },
+  { name: "describe", label: "Describe", running: "Looking at the frames" },
   { name: "review", label: "Check the description", running: "" },
   { name: "captions", label: "Write captions", running: "Writing three options" },
 ];
@@ -167,14 +167,8 @@ export function FinalDetail({ id }: { id: string }) {
     flash("Your draft is now the caption");
   }
 
-  async function removeVideo() {
-    if (!confirm("Delete the video from R2? The description and captions stay.")) return;
-    const res = await fetch(`/api/finals/${id}/video`, { method: "DELETE" });
-    if (res.ok) apply(await fetchFinal(id));
-  }
-
   async function removeAll() {
-    if (!confirm("Delete this final cut, its description and captions?")) return;
+    if (!confirm("Delete this final cut's description and captions? The video stays in Immich.")) return;
     const res = await fetch(`/api/finals/${id}`, { method: "DELETE" });
     if (res.ok) router.push("/finals");
   }
@@ -244,17 +238,12 @@ export function FinalDetail({ id }: { id: string }) {
       <div className="grid gap-6 md:grid-cols-[minmax(0,260px)_1fr]">
         {/* Video */}
         <div className="flex flex-col gap-2">
-          {final.video?.url ? (
-            <video src={final.video.url} controls playsInline className="aspect-[9/16] w-full rounded-lg bg-black" />
+          {final.video ? (
+            <video src={final.video.url} poster={final.video.poster} controls playsInline preload="none" className="aspect-[9/16] w-full rounded-lg bg-black" />
           ) : (
             <div className="flex aspect-[9/16] items-center justify-center rounded-lg border border-dashed border-line p-4 text-center text-xs text-muted">
-              Video deleted. The description and captions are kept.
+              The video isn&apos;t linked any more. The description and captions are kept.
             </div>
-          )}
-          {final.video && (
-            <button type="button" onClick={() => void removeVideo()} disabled={busy} className="text-left text-xs text-muted underline">
-              Delete video to free {(final.video.size / 1024 ** 2).toFixed(0)} MB (keep captions)
-            </button>
           )}
         </div>
 

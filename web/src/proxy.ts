@@ -1,7 +1,7 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 // Pages need a signed-in session. API routes check their own callers (you, the
-// iOS Shortcut or the Mac agent) in lib/auth.ts, because two of those use tokens.
+// iOS Shortcut or the worker) in lib/auth.ts, because two of those use tokens.
 const isPublic = createRouteMatcher(["/sign-in(.*)", "/api/(.*)"]);
 
 export default clerkMiddleware(async (auth, req) => {

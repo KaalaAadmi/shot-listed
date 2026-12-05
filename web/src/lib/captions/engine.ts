@@ -1,12 +1,13 @@
 // The two model steps behind the Captions screen:
-//   1. describeVideo: the model watches your exported reel (with sound) and writes down what is in it.
+//   1. The worker pulls frames and a transcript from your exported reel and the vision model writes down
+//      what is in it (pipeline/pipeline/finals.py, prompts/describe-reel.md); descriptionSchema checks the reply.
 //   2. writeCaptions: from that description, your Social Media Manager prompt writes the caption
 //      options, hashtags, keywords, feedback and Trial advice.
 // Pure apart from the injected models, so tests run it with stubs.
 import { z } from "zod";
 import { renderPrompt } from "../prompts.ts";
 import { cleanHashtags } from "./instagram-format.ts";
-import type { CaptionModel, JsonModel, UploadedVideo } from "./model.ts";
+import type { JsonModel } from "./model.ts";
 
 // ---------- Description ----------
 
@@ -33,21 +34,6 @@ export const descriptionSchema = z.object({
   plainDescription: z.string(),
 });
 export type ReelDescription = z.infer<typeof descriptionSchema>;
-
-export async function describeVideo(
-  model: CaptionModel,
-  video: UploadedVideo,
-  context: { notes?: string },
-): Promise<ReelDescription> {
-  const p = renderPrompt("describe-reel", { notes: context.notes?.trim() ?? "" });
-  const raw = await model.generateJson({
-    system: p.system,
-    parts: [{ video }, { text: p.user }],
-    schema: p.schema,
-    temperature: p.temperature,
-  });
-  return descriptionSchema.parse(raw);
-}
 
 // ---------- Captions ----------
 

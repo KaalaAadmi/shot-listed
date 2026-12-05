@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { NUMBER_FIELDS, numbersText, type Numbers, type PlanView } from "@/lib/plan-rules.ts";
-import { uploadFile } from "@/lib/upload-client";
+import { ImmichPicker } from "../../immich-picker";
 
 type Act = (fn: () => Promise<string | null>) => void;
 
@@ -14,25 +14,12 @@ const failure = async (res: Response) => (res.ok ? null : (((await res.json().ca
 
 /** Link the finished reel (captions see the plan), then mark it Posted with its numbers and add it to your history. */
 export function PostSection({ plan, act }: { plan: PlanView; act: Act }) {
-  const ref = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<number | null>(null);
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<{ entry: string; tier: string; lesson: string } | null>(null);
   const [added, setAdded] = useState(false);
   const posted = plan.status === "posted";
 
-  const upload = (file: File) =>
-    act(async () => {
-      setProgress(0);
-      try {
-        const { assetId } = await uploadFile(file, setProgress, undefined, { purpose: "final-cut" });
-        return await failure(await send("POST", "/api/finals", { assetId, planId: plan._id }));
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e);
-      } finally {
-        setProgress(null);
-      }
-    });
+  const link = (assetId: string) => act(async () => failure(await send("POST", "/api/finals", { assetId, planId: plan.id })));
 
   const numbers = (): Numbers => Object.fromEntries(NUMBER_FIELDS.flatMap((k) => (typed[k]?.trim() ? [[k, Number(typed[k].replace(/,/g, ""))]] : []))) as Numbers;
 
@@ -44,12 +31,9 @@ export function PostSection({ plan, act }: { plan: PlanView; act: Act }) {
           Open the final cut and its captions
         </Link>
       ) : (
-        <p className="text-muted">Upload the finished reel and its captions will know this plan&apos;s hooks and intent.</p>
+        <p className="text-muted">Pick the finished reel from Immich and its captions will know this plan&apos;s hooks and intent.</p>
       )}
-      <button type="button" disabled={progress !== null} onClick={() => ref.current?.click()} className="self-start rounded-lg border border-line px-3 py-2">
-        {progress === null ? (plan.finalId ? "Upload another cut" : "Upload the final cut") : `Uploading ${Math.round(progress * 100)}%`}
-      </button>
-      <input ref={ref} type="file" accept="video/*" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+      <ImmichPicker label={plan.finalId ? "Pick another cut" : "Pick the final cut"} onPick={(a) => link(a.id)} className="self-start rounded-lg border border-line px-3 py-2" />
 
       {!posted && (
         <>
@@ -59,7 +43,7 @@ export function PostSection({ plan, act }: { plan: PlanView; act: Act }) {
               <input key={k} inputMode="numeric" placeholder={k} value={typed[k] ?? ""} onChange={(e) => setTyped({ ...typed, [k]: e.target.value })} className="min-w-0 rounded-lg border border-line bg-background p-2" />
             ))}
           </div>
-          <button type="button" onClick={() => act(async () => failure(await send("PATCH", `/api/plans/${plan._id}`, { status: "posted", numbers: numbers() })))} className="self-start rounded-lg bg-foreground px-4 py-2 font-medium text-background">
+          <button type="button" onClick={() => act(async () => failure(await send("PATCH", `/api/plans/${plan.id}`, { status: "posted", numbers: numbers() })))} className="self-start rounded-lg bg-foreground px-4 py-2 font-medium text-background">
             Mark Posted
           </button>
         </>
@@ -70,7 +54,7 @@ export function PostSection({ plan, act }: { plan: PlanView; act: Act }) {
           <p className="text-muted">Posted{plan.postedAt ? ` ${plan.postedAt.slice(0, 10)}` : ""} · {numbersText(plan.postedNumbers ?? {})}</p>
           {!draft && !added && (
             <button type="button" onClick={() => act(async () => {
-              const res = await send("POST", `/api/plans/${plan._id}/history`);
+              const res = await send("POST", `/api/plans/${plan.id}/history`);
               if (res.ok) setDraft((await res.json()) as { entry: string; tier: string; lesson: string });
               return failure(res);
             })} className="self-start rounded-lg border border-line px-3 py-2">
@@ -84,7 +68,7 @@ export function PostSection({ plan, act }: { plan: PlanView; act: Act }) {
               </p>
               <textarea value={draft.entry} onChange={(e) => setDraft({ ...draft, entry: e.target.value })} rows={6} className="rounded-lg border border-line bg-background p-2.5" />
               <button type="button" onClick={() => act(async () => {
-                const err = await failure(await send("PUT", `/api/plans/${plan._id}/history`, { entry: draft.entry }));
+                const err = await failure(await send("PUT", `/api/plans/${plan.id}/history`, { entry: draft.entry }));
                 if (!err) {
                   setDraft(null);
                   setAdded(true);

@@ -1,100 +1,95 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { HttpError } from "./auth";
-import { captionWriter } from "./finals";
-import { collections } from "./db";
-import { enqueue } from "./jobs";
+import { desc, eq } from "drizzle-orm";
+import { HttpError } from "./auth.ts";
+import { db, schema, type Patch } from "./db.ts";
+import { likelyClips } from "./grading.ts";
 import { analysisSchema, checkConcept, type Concept, type Viability, conceptText, coverageText, judgeSchema, reelUrl, shortcodeOf, viabilityOf } from "./inspiration-rules.ts";
-import { captionVoice, getSettings } from "./library";
-import { likelyClips } from "./library-items";
-import { notify } from "./notify";
-import { createPlan, recentFormats } from "./plans";
+import { enqueue } from "./jobs.ts";
+import { captionVoice, getSettings, requireVideo } from "./library.ts";
+import { captionWriter } from "./models.ts";
+import { notify } from "./notify.ts";
+import { createPlan, recentFormats } from "./plans.ts";
 import { promptStamp, renderPrompt } from "./prompts.ts";
-import { getRuns, recordStep, resetRun, startRun } from "./runs";
-import { INSPIRATIONS, storage } from "./storage/connector.ts";
-import type { InspirationDoc, InspirationMeta, InspirationView } from "./types";
+import { currentStep, getRuns, recordStep, resetRun, startRun } from "./runs.ts";
+import type { InspirationRow } from "./schema.ts";
+import type { InspirationMeta, InspirationView } from "./types.ts";
 
-// Shared reels: the Shortcut sends a link; the pipeline host downloads and watches it (jobs
-// `ingest-inspiration` and `analyse-inspiration`); this file saves the analysis, scores it and
-// keeps the Inbox in step. Rules for the score are in inspiration-rules.ts.
+// Shared reels: the Shortcut sends a link; the worker downloads it to the K8 Plus and watches it (jobs
+// `ingest-inspiration` and `analyse-inspiration`); this file saves the analysis, scores it and keeps the
+// Inbox in step. If Instagram won't hand the reel over, you save it to your phone and pick it from Immich.
+// Rules for the score are in inspiration-rules.ts.
 
+const { inspirations } = schema;
 const STEPS = ["Downloading", "Watching", "Scoring"];
-
 const LABEL = { make: "Make now", twist: "Make with a twist", skip: "Skip" } as const;
 
 // ---------- Sharing ----------
 
-/** A link from the Shortcut or the Inbox, or a file you uploaded by hand (`assetId`, from the "inspiration" upload purpose). */
+/** A link from the Shortcut or the Inbox, or a video you picked from Immich (`assetId`). */
 export async function share(input: { url?: string; assetId?: string; note: string }): Promise<{ id: string; existing: boolean }> {
-  const { inspirations } = await collections();
   const note = input.note.trim();
-  const now = new Date();
   const id = randomUUID();
-
-  let doc: InspirationDoc;
+  let row: typeof inspirations.$inferInsert;
   if (input.assetId) {
-    const { asset } = await storage().getAsset(input.assetId);
-    if (asset.collection !== INSPIRATIONS || asset.status !== "uploaded") throw new HttpError(404, "Upload not found");
-    const existing = await inspirations.findOne({ storageAssetId: asset.id });
-    if (existing) return { id: existing._id, existing: true };
-    doc = { _id: id, url: "", source: "upload", note, status: "analysing", storageAssetId: asset.id, runId: "", createdAt: now, updatedAt: now };
+    const asset = await requireVideo(input.assetId);
+    const [existing] = await db().select({ id: inspirations.id }).from(inspirations).where(eq(inspirations.immichAssetId, asset.id));
+    if (existing) return { id: existing.id, existing: true };
+    row = { id, source: "upload", note, status: "analysing", immichAssetId: asset.id, runId: "" };
   } else {
     const shortcode = shortcodeOf(input.url ?? "");
     if (!shortcode) throw new HttpError(400, "That doesn't look like an Instagram reel link");
-    const existing = await inspirations.findOne({ shortcode });
-    if (existing) return { id: existing._id, existing: true };
-    doc = { _id: id, url: reelUrl(shortcode), shortcode, source: "share", note, status: "queued", runId: "", createdAt: now, updatedAt: now };
+    const [existing] = await db().select({ id: inspirations.id }).from(inspirations).where(eq(inspirations.shortcode, shortcode));
+    if (existing) return { id: existing.id, existing: true };
+    row = { id, url: reelUrl(shortcode), shortcode, source: "share", note, status: "queued", runId: "" };
   }
 
-  doc.runId = await startRun("inspiration", id, STEPS);
-  await inspirations.insertOne(doc);
-  if (doc.source === "upload") {
-    await recordStep(doc.runId, "Downloading", { status: "skipped", summary: "Uploaded by hand" });
-    await enqueue("analyse-inspiration", { inspirationId: id }, doc.runId);
+  row.runId = await startRun("inspiration", id, STEPS);
+  await db().insert(inspirations).values(row);
+  if (row.source === "upload") {
+    await recordStep(row.runId, "Downloading", { status: "skipped", summary: "Picked from Immich" });
+    await enqueue("analyse-inspiration", { inspirationId: id }, row.runId);
   } else {
-    await enqueue("ingest-inspiration", { inspirationId: id }, doc.runId);
+    await enqueue("ingest-inspiration", { inspirationId: id }, row.runId);
   }
   return { id, existing: false };
 }
 
-async function load(id: string): Promise<InspirationDoc> {
-  const { inspirations } = await collections();
-  const doc = await inspirations.findOne({ _id: id });
-  if (!doc) throw new HttpError(404, "Not found");
-  return doc;
+async function load(id: string): Promise<InspirationRow> {
+  const [row] = await db().select().from(inspirations).where(eq(inspirations.id, id));
+  if (!row) throw new HttpError(404, "Not found");
+  return row;
 }
 
-// ---------- What the host reports ----------
+const set = (id: string, patch: Patch<typeof inspirations>) =>
+  db().update(inspirations).set({ ...patch, updatedAt: new Date() }).where(eq(inspirations.id, id));
+
+// ---------- What the worker reports ----------
 
 export async function forHost(id: string) {
   const d = await load(id);
-  return { url: d.url, note: d.note, storageAssetId: d.storageAssetId ?? null, meta: d.meta ?? null, runId: d.runId };
+  return { url: d.url, note: d.note, videoFile: d.videoFile, immichAssetId: d.immichAssetId, meta: d.meta, runId: d.runId };
 }
 
-/** The reel is in storage: remember it and queue the watching. */
-export async function recordIngested(id: string, storageAssetId: string, meta: InspirationMeta): Promise<void> {
+/** The reel is on the worker's disk: remember where, and queue the watching. */
+export async function recordIngested(id: string, videoFile: string, meta: InspirationMeta): Promise<void> {
   const d = await load(id);
-  const { inspirations } = await collections();
-  await inspirations.updateOne({ _id: id }, { $set: { storageAssetId, meta, status: "analysing", updatedAt: new Date() }, $unset: { error: "" } });
+  await set(id, { videoFile, meta, status: "analysing", error: null });
   await recordStep(d.runId, "Downloading", { status: "done", summary: meta.creator ? `From @${meta.creator}` : undefined });
   await enqueue("analyse-inspiration", { inspirationId: id }, d.runId);
 }
 
-/** The host watched the reel. Save what it saw, then score it. */
+/** The worker watched the reel. Save what it saw, then score it. */
 export async function recordAnalysis(id: string, raw: unknown): Promise<void> {
   const d = await load(id);
   const parsed = analysisSchema.parse(raw);
   const concept = checkConcept(parsed.concept, d.meta?.audio.title ?? "unknown");
-  const { inspirations } = await collections();
-  await inspirations.updateOne(
-    { _id: id },
-    { $set: { analysis: { ...parsed, concept }, concept, analysisPrompt: promptStamp("inspiration-analysis"), updatedAt: new Date() } },
-  );
+  await set(id, { analysis: { ...parsed, concept }, concept, analysisPrompt: promptStamp("inspiration-analysis") });
   await recordStep(d.runId, "Watching", { status: "done", summary: concept.format });
   await score(id);
 }
 
-const statsText = (m: InspirationMeta | undefined) => {
+const statsText = (m: InspirationMeta | null) => {
   const n = (v: number | null | undefined) => (v == null ? "unknown" : v.toLocaleString("en"));
   return m ? `Views ${n(m.views)} · Likes ${n(m.likes)} · Comments ${n(m.comments)} · Shares unknown` : "";
 };
@@ -102,7 +97,7 @@ const statsText = (m: InspirationMeta | undefined) => {
 /** The viability judge for a concept, from someone else's reel or your own idea. Shared with ideas. */
 export async function judge(concept: Concept, source: "other" | "own", stats = ""): Promise<{ viability: Viability; prompt: string }> {
   const voice = captionVoice(await getSettings());
-  const counts = await likelyClips(concept.beats.map((b) => b.shows));
+  const counts = await likelyClips(concept);
   const p = renderPrompt("viability-judge", {
     creatorProfile: voice.creatorProfile,
     contentHistory: voice.contentHistory,
@@ -120,17 +115,12 @@ export async function judge(concept: Concept, source: "other" | "own", stats = "
 export async function score(id: string): Promise<void> {
   const d = await load(id);
   if (!d.concept) throw new HttpError(409, "Not watched yet");
-  const { inspirations } = await collections();
   try {
     await recordStep(d.runId, "Scoring", { status: "running" });
     const { viability, prompt } = await judge(d.concept, "other", statsText(d.meta));
-    await inspirations.updateOne(
-      { _id: id },
-      { $set: { viability, viabilityPrompt: prompt, status: viability.verdict === "skip" ? "skipped" : "scored", updatedAt: new Date() }, $unset: { error: "" } },
-    );
+    await set(id, { viability, viabilityPrompt: prompt, status: viability.verdict === "skip" ? "skipped" : "scored", error: null });
     await recordStep(d.runId, "Scoring", { status: "done", summary: `${viability.score} · ${LABEL[viability.verdict]}` });
-    const base = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-    await notify(`${LABEL[viability.verdict]} (${viability.score}): ${d.concept.title}. ${viability.reason}`, base ? `https://${base}/inbox` : undefined);
+    await notify(`${LABEL[viability.verdict]} (${viability.score}): ${d.concept.title}. ${viability.reason}`, "/inbox");
   } catch (err) {
     console.error(`Scoring ${id} failed:`, err);
     await markFailed(id, err instanceof Error ? err.message : String(err));
@@ -139,45 +129,41 @@ export async function score(id: string): Promise<void> {
 
 /** The step that was running (or next) fails, and the Inbox shows Retry. */
 export async function markFailed(id: string, error: string): Promise<void> {
-  const { inspirations, runs } = await collections();
-  const d = await inspirations.findOne({ _id: id });
+  const [d] = await db().select().from(inspirations).where(eq(inspirations.id, id));
   if (!d) return;
-  await inspirations.updateOne({ _id: id }, { $set: { status: "failed", error: error.slice(0, 300), updatedAt: new Date() } });
-  const run = await runs.findOne({ _id: d.runId });
-  const step = run?.steps.find((s) => s.status === "running") ?? run?.steps.find((s) => s.status === "waiting");
-  if (step) await recordStep(d.runId, step.name, { status: "failed", error: error.slice(0, 300) });
+  await set(id, { status: "failed", error: error.slice(0, 300) });
+  const step = await currentStep(d.runId);
+  if (step) await recordStep(d.runId, step, { status: "failed", error: error.slice(0, 300) });
 }
 
 // ---------- What you do ----------
+
+const hasVideo = (d: Pick<InspirationRow, "videoFile" | "immichAssetId">) => !!(d.videoFile || d.immichAssetId);
 
 /** Retry picks up where it stopped: judge again, watch again, or download again. */
 export async function retry(id: string): Promise<void> {
   const d = await load(id);
   if (d.status !== "failed") throw new HttpError(409, "Nothing to retry");
-  const { inspirations } = await collections();
   await resetRun(d.runId, STEPS);
-  if (d.storageAssetId) await recordStep(d.runId, "Downloading", { status: "done" });
+  if (hasVideo(d)) await recordStep(d.runId, "Downloading", { status: "done" });
   if (d.concept) {
     await recordStep(d.runId, "Watching", { status: "done" });
-    await inspirations.updateOne({ _id: id }, { $set: { status: "analysing", updatedAt: new Date() }, $unset: { error: "" } });
+    await set(id, { status: "analysing", error: null });
     await score(id);
     return;
   }
-  const next = d.storageAssetId ? "analyse-inspiration" : "ingest-inspiration";
-  await inspirations.updateOne({ _id: id }, { $set: { status: d.storageAssetId ? "analysing" : "queued", updatedAt: new Date() }, $unset: { error: "" } });
-  await enqueue(next, { inspirationId: id }, d.runId);
+  await set(id, { status: hasVideo(d) ? "analysing" : "queued", error: null });
+  await enqueue(hasVideo(d) ? "analyse-inspiration" : "ingest-inspiration", { inspirationId: id }, d.runId);
 }
 
-/** Instagram wouldn't give the reel to the host: attach a file you uploaded by hand and watch that instead. */
+/** Instagram wouldn't give the reel to the worker: pick the video from Immich (save it to your phone first) and watch that. */
 export async function attachFile(id: string, assetId: string): Promise<void> {
   const d = await load(id);
-  if (d.storageAssetId) throw new HttpError(409, "This one already has its video");
-  const { asset } = await storage().getAsset(assetId);
-  if (asset.collection !== INSPIRATIONS || asset.status !== "uploaded") throw new HttpError(404, "Upload not found");
-  const { inspirations } = await collections();
-  await inspirations.updateOne({ _id: id }, { $set: { storageAssetId: assetId, status: "analysing", updatedAt: new Date() }, $unset: { error: "" } });
+  if (hasVideo(d)) throw new HttpError(409, "This one already has its video");
+  await requireVideo(assetId);
+  await set(id, { immichAssetId: assetId, status: "analysing", error: null });
   await resetRun(d.runId, STEPS);
-  await recordStep(d.runId, "Downloading", { status: "skipped", summary: "Uploaded by hand" });
+  await recordStep(d.runId, "Downloading", { status: "skipped", summary: "Picked from Immich" });
   await enqueue("analyse-inspiration", { inspirationId: id }, d.runId);
 }
 
@@ -185,30 +171,26 @@ export async function attachFile(id: string, assetId: string): Promise<void> {
 export async function make(id: string): Promise<string> {
   const d = await load(id);
   if (!d.viability || !d.concept) throw new HttpError(409, "Wait for the verdict first");
-  const { inspirations } = await collections();
-  await inspirations.updateOne(
-    { _id: id },
-    { $set: { status: "scored", ...(d.status === "skipped" ? { overridden: true } : {}), updatedAt: new Date() } },
-  );
+  await set(id, { status: "scored", ...(d.status === "skipped" ? { overridden: true } : {}) });
   return createPlan("inspiration", id);
 }
 
 // ---------- Reads ----------
 
-function toView(d: InspirationDoc, steps: InspirationView["steps"]): InspirationView {
+function toView(d: InspirationRow, steps: InspirationView["steps"]): InspirationView {
   return {
-    id: d._id,
+    id: d.id,
     url: d.url,
     source: d.source,
     note: d.note,
     status: d.status,
-    title: d.concept?.title ?? d.meta?.caption.slice(0, 80) ?? d.url ?? "Uploaded reel",
+    title: d.concept?.title ?? d.meta?.caption.slice(0, 80) ?? (d.url || "Reel from Immich"),
     creator: d.meta?.creator || null,
     steps,
     viability: d.viability ?? null,
     concept: d.concept ?? null,
-    hasVideo: !!d.storageAssetId,
-    overridden: !!d.overridden,
+    hasVideo: hasVideo(d),
+    overridden: d.overridden,
     planId: d.planId ?? null,
     error: d.error ?? null,
     createdAt: d.createdAt.toISOString(),
@@ -216,10 +198,7 @@ function toView(d: InspirationDoc, steps: InspirationView["steps"]): Inspiration
 }
 
 export async function listInspirations(): Promise<InspirationView[]> {
-  const { inspirations } = await collections();
-  const docs = await inspirations.find().sort({ createdAt: -1 }).limit(50).toArray();
+  const docs = await db().select().from(inspirations).orderBy(desc(inspirations.createdAt)).limit(50);
   const runs = await getRuns(docs.map((d) => d.runId));
-  return docs.map((d) =>
-    toView(d, (runs.get(d.runId) ?? []).map((s) => ({ name: s.name, status: s.status, summary: s.summary ?? null }))),
-  );
+  return docs.map((d) => toView(d, (runs.get(d.runId) ?? []).map((s) => ({ name: s.name, status: s.status, summary: s.summary ?? null }))));
 }
