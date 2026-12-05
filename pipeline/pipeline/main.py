@@ -40,6 +40,7 @@ def run_job(job: dict, api: HostApi, table: dict[str, Callable[[dict], None]], b
                 log.exception("heartbeat failed")
 
     threading.Thread(target=keep_alive, daemon=True).start()
+    log.info("start %s %s (attempt %s)", job["type"], job["id"], job.get("attempts", 1))
     try:
         handler = table.get(job["type"])
         if not handler:
@@ -58,6 +59,8 @@ def run_job(job: dict, api: HostApi, table: dict[str, Callable[[dict], None]], b
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # httpx logs every request at INFO, which is a line per claim every 5 seconds; keep warnings only.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     cfg = Config.from_env()
     api = HostApi(cfg.app_url, cfg.host_token)
     transcribe = remote_whisper(cfg.whisper_url) if cfg.whisper_url else local_whisper(cfg.whisper_model, cfg.data_dir / "models")
