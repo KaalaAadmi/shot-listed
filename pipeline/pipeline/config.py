@@ -14,8 +14,9 @@ def _get(name: str, default: str = "") -> str:
 def vision_endpoints() -> list[Endpoint]:
     """The same variables as the web app (deploy/.env): the AI box first, OpenRouter as the fallback."""
     route = _get("MODEL_ROUTE_VISION", "auto")
+    max_tokens = int(_get("LLM_MAX_TOKENS", "8192"))
     local = (
-        Endpoint("AI box", _get("LLM_BASE_URL"), _get("LLM_VISION_MODEL", "vision"), _get("LLM_API_KEY") or None, timeout=300)
+        Endpoint("AI box", _get("LLM_BASE_URL"), _get("LLM_VISION_MODEL", "vision"), _get("LLM_API_KEY") or None, timeout=300, max_tokens=max_tokens)
         if _get("LLM_BASE_URL")
         else None
     )
@@ -26,6 +27,7 @@ def vision_endpoints() -> list[Endpoint]:
             _get("OPENROUTER_VISION_MODEL", "google/gemini-3.8-flash"),
             _get("OPENROUTER_API_KEY"),
             timeout=180,
+            max_tokens=max_tokens,
             extra={"provider": {"require_parameters": True}},
             headers={"X-Title": "ShotListed"},
         )

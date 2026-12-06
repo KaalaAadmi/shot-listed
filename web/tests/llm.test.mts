@@ -36,6 +36,7 @@ describe("callEndpoint", () => {
     assert.equal(body.model, "google/gemini");
     assert.deepEqual(body.response_format.json_schema.schema, { type: "object" });
     assert.deepEqual(body.provider, { require_parameters: true });
+    assert.equal(body.max_tokens, 8192); // never unbounded: OpenRouter would reserve 65k tokens of credit
     assert.equal(body.messages[0].content, "sys");
     assert.equal(body.messages[1].content[1].image_url.url, "data:image/jpeg;base64,AAAA");
   });

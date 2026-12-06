@@ -23,6 +23,7 @@ function endpoints(role: Role): Endpoint[] {
         model: role === "writer" ? e.LLM_WRITER_MODEL : e.LLM_VISION_MODEL,
         // A big local model can take a while to load and to think.
         timeoutMs: 240_000,
+        maxTokens: e.LLM_MAX_TOKENS,
       }
     : null;
   const cloud: Endpoint | null = e.OPENROUTER_API_KEY
@@ -32,6 +33,7 @@ function endpoints(role: Role): Endpoint[] {
         apiKey: e.OPENROUTER_API_KEY,
         model: role === "writer" ? e.OPENROUTER_WRITER_MODEL : e.OPENROUTER_VISION_MODEL,
         timeoutMs: 120_000,
+        maxTokens: e.LLM_MAX_TOKENS,
         extra: { provider: { require_parameters: true } },
         headers: { "X-Title": "ShotListed" },
       }

@@ -33,6 +33,8 @@ const schema = z.object({
   OPENROUTER_API_KEY: z.string().min(1).optional(),
   OPENROUTER_WRITER_MODEL: z.string().min(1).default("anthropic/claude-sonnet-5.5"),
   OPENROUTER_VISION_MODEL: z.string().min(1).default("google/gemini-3.8-flash"),
+  // Longest reply allowed. OpenRouter checks your balance against this before each call.
+  LLM_MAX_TOKENS: z.coerce.number().int().min(1024).max(65536).default(8192),
   MODEL_ROUTE_WRITER: route,
   MODEL_ROUTE_VISION: route,
 

@@ -163,7 +163,7 @@ export function InboxView() {
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Inbox</h1>
         <p className="text-sm text-muted">
-          Reels you shared from Instagram. Each is downloaded, watched with sound and scored for your account. You can also paste a link here.
+          Reels you shared from Instagram. Each is downloaded, watched (frames and a transcript) and scored for your account. You can also paste a link here.
         </p>
       </div>
 

@@ -10,6 +10,11 @@ export type Endpoint = {
   apiKey?: string;
   model: string;
   timeoutMs: number;
+  /**
+   * Cap on the reply's length. Without it OpenRouter reserves the model's whole output limit (65,536 for
+   * Gemini Flash) against your balance and refuses the call with 402 when the balance can't cover it.
+   */
+  maxTokens?: number;
   /** Extra body fields (OpenRouter: only route to providers that honour the JSON schema). */
   extra?: Record<string, unknown>;
   headers?: Record<string, string>;
@@ -18,6 +23,9 @@ export type Endpoint = {
 type Fetch = typeof fetch;
 
 export class ModelError extends Error {}
+
+/** Enough for the longest reply (a plan or a reel analysis) with room for a reasoning model's thinking. */
+export const DEFAULT_MAX_TOKENS = 8192;
 
 /** Content of a chat reply as JSON: tolerates ```json fences and a reasoning model's <think> block. */
 export function parseJsonReply(content: string): unknown {
@@ -63,6 +71,7 @@ export async function callEndpoint(
         model: e.model,
         messages: messages(args.system, args.parts),
         temperature: args.temperature,
+        max_tokens: e.maxTokens ?? DEFAULT_MAX_TOKENS,
         response_format: { type: "json_schema", json_schema: { name: "reply", schema: args.schema } },
         ...e.extra,
       }),

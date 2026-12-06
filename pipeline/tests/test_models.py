@@ -38,6 +38,7 @@ def test_sends_labelled_frames_and_the_schema():
     body = seen["body"]
     assert body["response_format"]["json_schema"]["schema"] == {"type": "object"}
     assert body["provider"] == {"require_parameters": True}
+    assert body["max_tokens"] == 8192
     parts = body["messages"][1]["content"]
     assert [p["type"] for p in parts] == ["text", "text", "image_url"]
     assert parts[1]["text"] == "Frame at 0.8 s:"

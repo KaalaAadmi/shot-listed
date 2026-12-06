@@ -24,6 +24,9 @@ class Endpoint:
     model: str
     api_key: str | None = None
     timeout: float = 180
+    # Without a cap, OpenRouter reserves the model's whole output limit (65,536 for Gemini Flash) against
+    # your balance and answers 402 when the balance can't cover it.
+    max_tokens: int = 8192
     extra: dict = field(default_factory=dict)
     headers: dict = field(default_factory=dict)
 
@@ -62,6 +65,7 @@ def call_endpoint(e: Endpoint, prompt: dict, images: list[bytes], labels: list[s
         "model": e.model,
         "messages": messages(prompt, images, labels),
         "temperature": prompt["temperature"],
+        "max_tokens": e.max_tokens,
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": prompt["schema"]}},
         **e.extra,
     }
