@@ -64,7 +64,12 @@ export type PlanShot = {
   note?: string;
   /** Set while a `find_clip` search for this shot is running on the host. */
   searching?: boolean;
+  /** You ticked it (here or in Kan): filmed, even though no take went through ShotListed. */
+  doneByHand?: boolean;
 };
+
+/** A shot needs nothing more: a clip or stock is placed (a passing take counts), or you ticked it. */
+export const shotDone = (s: Pick<PlanShot, "source" | "doneByHand">) => s.source !== "film_it" || !!s.doneByHand;
 
 export type PlanStatus = "planned" | "filming" | "editing" | "ready" | "posted" | "skipped";
 
@@ -501,8 +506,12 @@ export function undo(plan: Pick<PlanDoc, "history">) {
 
 // ---------- What the browser gets ----------
 
-export type PlanView = Omit<PlanDoc, "history" | "createdAt" | "updatedAt" | "postedAt"> & {
+export type PlanView = Omit<PlanDoc, "history" | "createdAt" | "updatedAt" | "postedAt" | "dueDate" | "kan"> & {
   postedAt: string | null;
+  /** When you want it posted (ISO), also the Kan card's due date. */
+  dueDate: string | null;
+  /** On the Kan board (and not removed there). */
+  onKan: boolean;
   canUndo: boolean;
   /** The clip pack's album in Immich, once it is ready. */
   packUrl: string | null;

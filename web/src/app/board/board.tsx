@@ -56,7 +56,10 @@ export function Board() {
                   <Link href={`/plans/${p.id}`} className="text-sm font-medium">
                     {p.title}
                   </Link>
-                  <span className="text-xs text-muted">{p.format}</span>
+                  <span className="text-xs text-muted">
+                    {p.format}
+                    {p.dueDate ? ` · post by ${new Date(p.dueDate).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : ""}
+                  </span>
                   <div className="flex gap-2">
                     {i > 0 && (
                       <button type="button" onClick={() => move(p.id, COLUMNS[i - 1].status)} className="rounded-md border border-line px-2 py-1 text-xs">

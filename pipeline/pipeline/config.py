@@ -50,6 +50,7 @@ class Config:
     whisper_url: str | None = None  # an OpenAI-compatible /v1/audio/transcriptions server (the AI box); else Whisper runs here
     whisper_model: str = "small"
     poll_seconds: float = 5
+    kan_sync_seconds: float = 30  # 0 turns the Kan sync off
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -72,4 +73,5 @@ class Config:
             cookies_file=_get("IG_COOKIES_FILE") or None,
             whisper_url=_get("WHISPER_URL") or None,
             whisper_model=_get("WHISPER_MODEL", "small"),
+            kan_sync_seconds=float(_get("KAN_SYNC_SECONDS", "30")),
         )

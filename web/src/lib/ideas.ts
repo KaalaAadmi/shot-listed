@@ -1,8 +1,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { desc, eq, ne, sql } from "drizzle-orm";
-import { after } from "next/server";
 import { HttpError } from "./auth.ts";
+import { background as after } from "./background.ts";
+import { kickKanSync } from "./kan-kick.ts";
 import { foldChat, threadText } from "./chat.ts";
 import { appendJson, db, schema, type Patch } from "./db.ts";
 import { briefSchema, briefWarnings, checkBrief, coachSchema, firstTitle } from "./idea-rules.ts";
@@ -17,8 +18,10 @@ import type { IdeaRow } from "./schema.ts";
 const { ideas } = schema;
 type IdeaDoc = IdeaRow;
 
-const set = (id: string, patch: Patch<typeof ideas>) =>
-  db().update(ideas).set({ ...patch, updatedAt: new Date() }).where(eq(ideas.id, id));
+const set = async (id: string, patch: Patch<typeof ideas>) => {
+  await db().update(ideas).set({ ...patch, updatedAt: new Date() }).where(eq(ideas.id, id));
+  kickKanSync();
+};
 
 /** Sets one key in the prompts jsonb without touching the others. */
 const promptKey = (key: string, value: string) => sql`${ideas.prompts} || ${JSON.stringify({ [key]: value })}::jsonb`;
@@ -61,6 +64,7 @@ export async function createIdea(text: string): Promise<string> {
   const id = randomUUID();
   const now = new Date();
   await db().insert(ideas).values({ id, title: firstTitle(text), status: "chatting", messages: [], createdAt: now, updatedAt: now });
+  kickKanSync();
   await sendMessage(id, text);
   return id;
 }
@@ -138,6 +142,7 @@ export async function pasteBrief(text: string): Promise<string> {
   const id = randomUUID();
   const now = new Date();
   await db().insert(ideas).values({ id, title: b.concept.title.slice(0, 80), status: "chatting", messages: [], createdAt: now, updatedAt: now });
+  kickKanSync();
   await saveBrief(id, b, "pasted");
   return id;
 }

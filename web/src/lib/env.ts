@@ -38,6 +38,13 @@ const schema = z.object({
   MODEL_ROUTE_WRITER: route,
   MODEL_ROUTE_VISION: route,
 
+  // Optional: keep the Board in step with a board in your self-hosted Kan (both ways). An API key from
+  // Kan → Settings → API. KAN_WORKSPACE is a workspace's slug or ID (default: your first workspace).
+  KAN_URL: z.string().url().default("http://kan:3000"),
+  KAN_API_KEY: z.string().min(1).optional(),
+  KAN_WORKSPACE: z.string().min(1).optional(),
+  KAN_BOARD: z.string().min(1).max(100).default("ShotListed"),
+
   // Optional: stock footage for beats nothing in your library fits. Free key at pexels.com/api.
   PEXELS_API_KEY: z.string().min(1).optional(),
   // Optional: an ntfy topic (a long random name); your phone buzzes when a verdict is in. NTFY_URL for a self-hosted ntfy.

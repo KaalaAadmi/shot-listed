@@ -131,6 +131,7 @@ export const ideas = pgTable(
     viability: jsonb("viability").$type<Viability>(),
     prompts: jsonb("prompts").$type<Record<string, string>>().notNull().default({}),
     planId: uuid("plan_id"),
+    kan: jsonb("kan").$type<KanLink>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -138,6 +139,27 @@ export const ideas = pgTable(
 );
 
 export type ClipPack = { status: "none" | "building" | "ready" | "failed"; albumId?: string };
+
+/**
+ * The plan's or idea's card on the Kan board, and what both sides looked like at the last sync, so a
+ * change can be told apart from the other side's (lib/kan-sync.ts). `removed`: the card was deleted or
+ * archived in Kan; no new card is made until the item changes status in ShotListed.
+ */
+export type KanLink = {
+  cardId?: string;
+  removed?: boolean;
+  last?: {
+    list?: string;
+    title?: string;
+    dueDate?: string | null;
+    notes?: string;
+    descHash?: string;
+    checklistId?: string;
+    structure?: string;
+    /** shot id → [checklist item id, ticked] */
+    items?: Record<string, [string, boolean]>;
+  };
+};
 export type PlanAudio = { inspiration: { title: string; url: string }; searchTerms: string[]; vibe: string; useInspirationSound: boolean; note: string };
 
 export const plans = pgTable(
@@ -161,6 +183,11 @@ export const plans = pgTable(
     finalId: uuid("final_id"),
     postedAt: at("posted_at"),
     postedNumbers: jsonb("posted_numbers").$type<Numbers>(),
+    /** Your own notes; also the "Notes" part of the Kan card. */
+    notes: text("notes").notNull().default(""),
+    /** When you want it posted; the Kan card's due date. */
+    dueDate: at("due_date"),
+    kan: jsonb("kan").$type<KanLink>(),
     runId: uuid("run_id").notNull(),
     version: integer("version").notNull().default(1),
     history: jsonb("history").$type<Version[]>().notNull().default([]),
@@ -179,6 +206,13 @@ export const plans = pgTable(
 );
 
 export type StockResult = { pexelsId: number; url: string; credit: string; duration: number; width: number; height: number };
+
+/** Small bits of state that belong to no row, e.g. the Kan board's list and label IDs and the last sync's outcome. */
+export const syncState = pgTable("sync_state", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<Record<string, unknown>>().notNull(),
+  updatedAt: updatedAt(),
+});
 
 /** Pexels searches, kept 30 days. */
 export const stock = pgTable("stock", {

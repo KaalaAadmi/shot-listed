@@ -57,6 +57,11 @@ class HostApi:
         except httpx.HTTPError:
             pass
 
+    def kan_sync(self) -> dict | None:
+        """Keeps the Board and the Kan board in step (the web app does the work). None when Kan isn't set up."""
+        res = self._call("POST", "/kan/sync", timeout=300)
+        return None if res.status_code == 204 else res.json()
+
     # Final cuts (Captions screen)
 
     def final(self, final_id: str) -> dict:

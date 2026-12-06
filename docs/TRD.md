@@ -214,6 +214,10 @@ That way the caption rules (five lines, hashtags, the Section 8 layout) don't le
 
 Every stored model result records `promptId` and `promptVersion`, so you can compare before and after a prompt change.
 
+### 3.9 Kan board sync — Done
+
+The Board and a board in the self-hosted Kan are kept the same both ways: lists ↔ status, title, due date ↔ post-by date, the Notes section ↔ plan notes, the Shots checklist ↔ filmed ticks, new Kan cards → ideas. Three-way compare against the last synced state; ShotListed wins a clash. The worker triggers it every 30 s (`POST /api/host/kan/sync`), and edits in ShotListed kick one a few seconds later. Details: [`KAN.md`](KAN.md).
+
 ## 4. Worker — Done. Jobs: `describe-final`, `ingest-inspiration`, `analyse-inspiration`, `check-take`, `clip-pack`
 
 `pipeline/` in the `shotlisted-worker` container on the K8 Plus. It polls for jobs every 5 seconds and keeps the lease alive with a heartbeat thread. Data volume `/data`: downloaded reels (`inspirations/<id>.mp4`), the Whisper model, and the Instagram cookie file if used.

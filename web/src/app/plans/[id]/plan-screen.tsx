@@ -14,6 +14,45 @@ async function post(path: string, body?: unknown): Promise<string | null> {
   return ((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Something went wrong";
 }
 
+async function patch(path: string, body: unknown): Promise<string | null> {
+  const res = await fetch(path, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (res.ok) return null;
+  return ((await res.json().catch(() => ({}))) as { error?: string }).error ?? "Something went wrong";
+}
+
+/** Title, post-by date and notes. The same fields as the Kan card's title, due date and Notes section. */
+function Details({ plan, act }: { plan: PlanView; act: (fn: () => Promise<string | null>) => void }) {
+  const [title, setTitle] = useState(plan.title);
+  const [due, setDue] = useState(plan.dueDate?.slice(0, 10) ?? "");
+  const [notes, setNotes] = useState(plan.notes);
+  const dirty = title !== plan.title || due !== (plan.dueDate?.slice(0, 10) ?? "") || notes !== plan.notes;
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-medium">Details</h2>
+        <span className="text-xs text-muted">{plan.onKan ? "Synced with the Kan board" : ""}</span>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" className="rounded-lg border border-line bg-transparent px-3 py-2 text-sm" />
+        <label className="flex items-center gap-2 text-sm text-muted">
+          Post by
+          <input type="date" value={due} onChange={(e) => setDue(e.target.value)} className="rounded-lg border border-line bg-transparent px-3 py-2 text-sm text-foreground" />
+        </label>
+      </div>
+      <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} placeholder="Notes: anything to remember for this one" className="rounded-lg border border-line bg-transparent px-3 py-2 text-sm" />
+      {dirty && (
+        <button
+          type="button"
+          onClick={() => act(() => patch(`/api/plans/${plan.id}`, { title, notes, dueDate: due ? new Date(`${due}T12:00:00Z`).toISOString() : null }))}
+          className="self-start rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white"
+        >
+          Save
+        </button>
+      )}
+    </section>
+  );
+}
+
 async function put(path: string, body: unknown): Promise<string | null> {
   const res = await fetch(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (res.ok) return null;
@@ -112,6 +151,14 @@ function Shot({ planId, s, clips, act }: { planId: string; s: PlanShot; clips: C
           </a>
           <span className="text-muted"> · {s.stock.credit}</span>
         </p>
+      )}
+
+      {s.source === "film_it" && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={!!s.doneByHand} onChange={(e) => act(() => patch(`/api/plans/${planId}/shots/${s.id}`, { doneByHand: e.target.checked }))} />
+          Filmed
+          <span className="text-xs text-muted">(ticked here or on the Kan card)</span>
+        </label>
       )}
 
       {s.source === "film_it" && f && f.recordSeconds > 0 && (
@@ -240,6 +287,8 @@ export function PlanScreen({ id }: { id: string }) {
           {plan.shootDay ? " · Shoot day" : ""}
         </p>
       </div>
+
+      <Details key={`${plan.title}|${plan.dueDate}|${plan.notes}`} plan={plan} act={wrap} />
 
       <Pipeline plan={plan} busy={busy} onRetry={(from) => wrap(() => post(`/api/plans/${id}/rerun`, { from }))} />
 

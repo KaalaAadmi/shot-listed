@@ -57,6 +57,28 @@ def run_job(job: dict, api: HostApi, table: dict[str, Callable[[dict], None]], b
         stop.set()
 
 
+def kan_loop(api: HostApi, every: float, stop: threading.Event | None = None) -> None:
+    """Asks the web app to sync the Kan board every `every` seconds. Stops for good when Kan isn't set up."""
+    stop = stop or threading.Event()
+    failing = False
+    while not stop.wait(every):
+        try:
+            status = api.kan_sync()
+        except Exception as err:  # noqa: BLE001 - a missed sync is retried next time
+            if not failing:
+                log.warning("Kan sync request failed: %s", err)
+            failing = True
+            continue
+        if status is None:
+            log.info("Kan isn't set up (no KAN_API_KEY in the web app); not syncing")
+            return
+        if not status.get("ok") and not failing:
+            log.warning("Kan sync failed: %s", status.get("error"))
+        elif status.get("changes"):
+            log.info("Kan sync: %s change(s)", status["changes"])
+        failing = not status.get("ok")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # httpx logs every request at INFO, which is a line per claim every 5 seconds; keep warnings only.
@@ -67,6 +89,8 @@ def main() -> None:
     vision = Llm(cfg.vision)
     log.info("models: %s", " then ".join(f"{e.name} ({e.model})" for e in cfg.vision))
     table = handlers(api, Immich(cfg.immich_url, cfg.immich_key), vision, transcribe, cfg)
+    if cfg.kan_sync_seconds > 0:
+        threading.Thread(target=kan_loop, args=(HostApi(cfg.app_url, cfg.host_token), cfg.kan_sync_seconds), daemon=True).start()
     idle = threading.Event()
     while True:
         try:

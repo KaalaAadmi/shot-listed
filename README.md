@@ -51,7 +51,8 @@ shotlisted-worker (ffmpeg, yt-dlp, Whisper) ── frames + transcript ──▶
   `MODEL_ROUTE_WRITER` / `MODEL_ROUTE_VISION` to `local` or `cloud` to pin one. Settings shows
   what is connected, and the Captions screen says which model wrote each round.
 
-Setting it up on the K8 Plus: **[docs/HOMELAB.md](docs/HOMELAB.md)**.
+Setting it up on the K8 Plus: **[docs/HOMELAB.md](docs/HOMELAB.md)**. The Board can also live in your
+self-hosted Kan, synced both ways: **[docs/KAN.md](docs/KAN.md)**.
 
 ## Captions from your final cut
 
@@ -114,7 +115,8 @@ reel to your phone and use **Pick the video from Immich** on the Inbox card.
 | `GET` / `POST /api/inspirations` | you (POST also Shortcut) | Inbox; share a reel by link or by Immich `assetId` |
 | `POST /api/inspirations/{id}/make`, `/retry`, `/file` | you | Make (anyway), retry, attach a video picked from Immich |
 | `/api/ideas/*`, `/api/plans/*`, `/api/shoot-list` | you | Ideas, plans, takes, clip pack, board, posting |
-| `/api/host/*` | worker | Jobs (claim, heartbeat, complete, fail), runs, finals, inspirations, plans |
+| `PATCH /api/plans/{id}`, `PATCH /api/plans/{id}/shots/{shotId}` | you | Column, title, notes, post-by date; tick a Film it shot as filmed |
+| `/api/host/*` | worker | Jobs (claim, heartbeat, complete, fail), runs, finals, inspirations, plans, Kan sync |
 
 "You" means your Clerk session. The Shortcut and the worker send their token in `X-Reel-Token`
 (not `Authorization`, which Clerk reserves for its own sessions).

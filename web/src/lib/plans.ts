@@ -1,8 +1,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { after } from "next/server";
 import { HttpError } from "./auth.ts";
+import { background as after } from "./background.ts";
+import { kickKanSync } from "./kan-kick.ts";
 import { foldChat, threadText } from "./chat.ts";
 import { appendJson, db, schema, type Patch } from "./db.ts";
 import { gradeBeat } from "./grading.ts";
@@ -35,6 +36,7 @@ import {
   placeAll,
   placeStock,
   takeResultSchema,
+  shotDone,
   shotsFromConcept,
   shotsText,
   stockQuery,
@@ -69,7 +71,10 @@ async function load(id: string): Promise<PlanDoc> {
   return plan;
 }
 
-const set = (id: string, patch: PlanPatch) => db().update(plans).set({ ...patch, updatedAt: new Date() }).where(eq(plans.id, id));
+const set = async (id: string, patch: PlanPatch) => {
+  await db().update(plans).set({ ...patch, updatedAt: new Date() }).where(eq(plans.id, id));
+  kickKanSync();
+};
 
 // ---------- Where a plan's concept comes from ----------
 
@@ -115,6 +120,7 @@ export async function createPlan(kind: PlanDoc["sourceKind"], sourceId: string):
     updatedAt: now,
   };
   await db().insert(plans).values(plan);
+  kickKanSync();
   after(() => buildPlan(id, "matching"));
   return id;
 }
@@ -243,13 +249,15 @@ export async function getPlan(id: string): Promise<PlanView> {
   const ids = [...new Set(plan.shots.flatMap((s) => [s.libraryItemId, ...s.alternates.map((a) => a.libraryItemId), ...s.takes.map((t) => t.libraryItemId)]).filter((x): x is string => !!x))];
   // Kinds come from Immich; one that was deleted there shows as a blank tile.
   const assets = await Promise.all(ids.map((x) => findAsset(x).catch(() => null)));
-  const { history, createdAt, postedAt, updatedAt, ...rest } = plan;
+  const { history, createdAt, postedAt, updatedAt, dueDate, kan, ...rest } = plan;
   void updatedAt;
   const steps = (await getRuns([plan.runId])).get(plan.runId) ?? [];
   return {
     ...rest,
     packUrl: plan.clipPack.albumId ? immichLink(`/albums/${plan.clipPack.albumId}`) : null,
     postedAt: postedAt?.toISOString() ?? null,
+    dueDate: dueDate?.toISOString() ?? null,
+    onKan: !!kan?.cardId,
     canUndo: history.length > 0,
     steps: steps.map((s) => ({ name: s.name, status: s.status, summary: s.summary ?? null, error: s.error ?? null })),
     clips: Object.fromEntries(
@@ -272,6 +280,7 @@ async function save(plan: PlanDoc, patch: PlanPatch, turns: ChatTurn[] = []): Pr
     .where(and(eq(plans.id, plan.id), eq(plans.version, plan.version)))
     .returning({ id: plans.id });
   if (!res.length) throw new HttpError(409, "The plan changed while you were doing that. Try again.");
+  kickKanSync();
 }
 
 /** Tap an alternate (1-based, as in the chat) to use it: the same as use_alternate. */
@@ -378,11 +387,11 @@ async function runFinds(id: string, finds: { shotId: string; description: string
   await fillDirections(id);
 }
 
-export type PlanSummary = { id: string; title: string; format: string; status: PlanDoc["status"]; build: PlanDoc["build"]; shootDay: boolean; shots: number; filmIt: number; postedAt: string | null; updatedAt: string };
+export type PlanSummary = { id: string; title: string; format: string; status: PlanDoc["status"]; build: PlanDoc["build"]; shootDay: boolean; shots: number; filmIt: number; postedAt: string | null; dueDate: string | null; updatedAt: string };
 
 export async function listPlans(): Promise<PlanSummary[]> {
   const docs = await db()
-    .select({ id: plans.id, title: plans.title, format: plans.format, status: plans.status, build: plans.build, shootDay: plans.shootDay, shots: plans.shots, postedAt: plans.postedAt, updatedAt: plans.updatedAt })
+    .select({ id: plans.id, title: plans.title, format: plans.format, status: plans.status, build: plans.build, shootDay: plans.shootDay, shots: plans.shots, postedAt: plans.postedAt, dueDate: plans.dueDate, updatedAt: plans.updatedAt })
     .from(plans)
     .orderBy(desc(plans.updatedAt))
     .limit(100);
@@ -394,8 +403,9 @@ export async function listPlans(): Promise<PlanSummary[]> {
     build: p.build,
     shootDay: p.shootDay,
     shots: p.shots.length,
-    filmIt: p.shots.filter((s) => s.source === "film_it").length,
+    filmIt: p.shots.filter((s) => !shotDone(s)).length,
     postedAt: p.postedAt?.toISOString() ?? null,
+    dueDate: p.dueDate?.toISOString() ?? null,
     updatedAt: p.updatedAt.toISOString(),
   }));
 }
@@ -426,7 +436,10 @@ async function patchShot(id: string, shotId: string, fn: (s: PlanShot) => PlanSh
       .set({ shots: plan.shots.map((s) => (s.id === shotId ? next : s)), ...extra, version: sql`${plans.version} + 1`, updatedAt: new Date() })
       .where(and(eq(plans.id, id), eq(plans.version, plan.version)))
       .returning({ id: plans.id });
-    if (res.length) return;
+    if (res.length) {
+      kickKanSync();
+      return;
+    }
   }
   throw new HttpError(409, "The plan changed while you were doing that. Try again.");
 }
@@ -509,7 +522,7 @@ export async function shootList(): Promise<{ where: string; cards: ShootCard[] }
   for (const p of docs) {
     for (const s of p.shots) {
       const f = s.filmIt;
-      if (s.source !== "film_it" || !f || f.recordSeconds <= 0) continue;
+      if (s.source !== "film_it" || s.doneByHand || !f || f.recordSeconds <= 0) continue;
       const where = f.where.trim() || "Anywhere";
       const g = groups.get(where.toLowerCase()) ?? { where, cards: [] };
       const last = s.takes.at(-1);
@@ -526,6 +539,21 @@ export async function shootList(): Promise<{ where: string; cards: ShootCard[] }
 export async function setStatus(id: string, status: PlanStatus): Promise<void> {
   const plan = await load(id);
   await set(id, { status, postedAt: status === "posted" ? (plan.postedAt ?? new Date()) : null });
+}
+
+/** Title, notes and post-by date: yours to change here or on the Kan card. */
+export async function updateDetails(id: string, patch: { title?: string; notes?: string; dueDate?: string | null }): Promise<void> {
+  await load(id);
+  await set(id, {
+    ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 200) } : {}),
+    ...(patch.notes !== undefined ? { notes: patch.notes.slice(0, 5000) } : {}),
+    ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate ? new Date(patch.dueDate) : null } : {}),
+  });
+}
+
+/** You filmed a Film it shot outside ShotListed (or untick it). The same tick as on the Kan card. */
+export async function markFilmed(id: string, shotId: string, done: boolean): Promise<void> {
+  await patchShot(id, shotId, (s) => (s.source === "film_it" ? { ...s, doneByHand: done } : s));
 }
 
 /** Links a final cut to its plan (both ways) and moves the plan on to Ready to post if it was earlier. */

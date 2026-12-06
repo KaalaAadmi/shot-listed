@@ -10,7 +10,15 @@ type Status = {
     writer: { route: string; local: string; cloud: string };
     vision: { route: string; local: string; cloud: string };
   };
+  kan: { configured: false } | { configured: true; at: string; ok: boolean; error: string | null; cards: number; changes: number };
 };
+
+function kanText(k: Status["kan"]): string {
+  if (!k.configured) return "Not set up (KAN_API_KEY)";
+  if (!k.at) return "Waiting for the first sync";
+  const when = new Date(k.at).toLocaleTimeString();
+  return k.ok ? `Synced at ${when} · ${k.cards} cards` : `Last sync failed at ${when}: ${k.error}`;
+}
 
 const ROUTE = { auto: "AI box, then OpenRouter if it fails", local: "AI box only", cloud: "OpenRouter only" } as Record<string, string>;
 
@@ -56,6 +64,11 @@ export function SettingsView() {
             <Dot ok={m ? (m.local === "not set" ? null : m.local === "online") : null} />
             <span className="font-medium">AI box</span>
             <span className="text-muted">{!m ? "Checking…" : m.local === "not set" ? "Not set up yet (LLM_BASE_URL)" : m.local === "online" ? "Online" : "Not answering"}</span>
+          </li>
+          <li className="flex items-center gap-3 p-4">
+            <Dot ok={status ? (status.kan.configured ? status.kan.ok : null) : null} />
+            <span className="font-medium">Kan</span>
+            <span className="min-w-0 truncate text-muted">{status ? kanText(status.kan) : "Checking…"}</span>
           </li>
           <li className="flex items-center gap-3 p-4">
             <Dot ok={m ? (m.cloud === "set" ? true : null) : null} />
