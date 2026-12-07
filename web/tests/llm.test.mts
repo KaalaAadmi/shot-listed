@@ -53,6 +53,26 @@ describe("callEndpoint", () => {
   });
 });
 
+describe("models that refuse a temperature", () => {
+  test("retries once without it, then remembers", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const claude = { ...cloud, model: "anthropic/claude-sonnet-5.5" };
+    const fake = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      if ("temperature" in body) return new Response('{"error":{"message":"No endpoints found that can handle the requested parameters.","code":404}}', { status: 404 });
+      return reply('{"ok":1}');
+    }) as typeof fetch;
+    assert.deepEqual(await callEndpoint(claude, args, fake), { ok: 1 });
+    assert.deepEqual(await callEndpoint(claude, args, fake), { ok: 1 });
+    assert.deepEqual(bodies.map((b) => "temperature" in b), [true, false, false]);
+  });
+
+  test("other 404s are errors", async () => {
+    await assert.rejects(callEndpoint({ ...cloud, model: "nope/x" }, args, (async () => new Response("model not found", { status: 404 })) as typeof fetch), /returned 404/);
+  });
+});
+
 describe("modelChain", () => {
   test("falls back to the next endpoint and says who answered", async () => {
     const calls: string[] = [];

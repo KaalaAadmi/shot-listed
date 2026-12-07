@@ -60,3 +60,19 @@ def test_all_failing_reports_each():
     llm = Llm([BOX, CLOUD], httpx.Client(transport=httpx.MockTransport(lambda r: reply("x", 500))))
     with pytest.raises(ModelError, match="AI box returned 500.*OpenRouter returned 500"):
         llm.ask(PROMPT, [])
+
+
+def test_retries_without_temperature_when_no_endpoint_takes_it():
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append("temperature" in body)
+        if "temperature" in body:
+            return httpx.Response(404, json={"error": {"message": "No endpoints found that can handle the requested parameters."}})
+        return reply('{"ok": 1}')
+
+    llm = Llm([Endpoint("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5.5", "k")], httpx.Client(transport=httpx.MockTransport(handler)))
+    assert llm.ask(PROMPT, []) == {"ok": 1}
+    assert llm.ask(PROMPT, []) == {"ok": 1}
+    assert sent == [True, False, False]

@@ -60,11 +60,17 @@ def messages(prompt: dict, images: list[bytes], labels: list[str] | None) -> lis
     return [{"role": "system", "content": prompt["system"]}, {"role": "user", "content": parts if images else prompt["user"]}]
 
 
+# Models that refuse a temperature (newer Claude models on OpenRouter list none, so with require_parameters
+# OpenRouter answers 404 "No endpoints found"). Learnt on the first refusal.
+NO_TEMPERATURE: set[tuple[str, str]] = set()
+
+
 def call_endpoint(e: Endpoint, prompt: dict, images: list[bytes], labels: list[str] | None, http: httpx.Client) -> dict:
+    with_temperature = (e.base_url, e.model) not in NO_TEMPERATURE
     body = {
         "model": e.model,
         "messages": messages(prompt, images, labels),
-        "temperature": prompt["temperature"],
+        **({"temperature": prompt["temperature"]} if with_temperature else {}),
         "max_tokens": e.max_tokens,
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": prompt["schema"]}},
         **e.extra,
@@ -74,6 +80,9 @@ def call_endpoint(e: Endpoint, prompt: dict, images: list[bytes], labels: list[s
         res = http.post(f"{e.base_url.rstrip('/')}/chat/completions", json=body, headers=headers, timeout=e.timeout)
     except httpx.HTTPError as err:
         raise ModelError(f"{e.name} didn't answer: {err}") from err
+    if res.status_code == 404 and with_temperature and "no endpoints found" in res.text.lower():
+        NO_TEMPERATURE.add((e.base_url, e.model))
+        return call_endpoint(e, prompt, images, labels, http)
     if res.status_code >= 400:
         raise ModelError(f"{e.name} returned {res.status_code}: {res.text[:300]}")
     choice = (res.json().get("choices") or [{}])[0]

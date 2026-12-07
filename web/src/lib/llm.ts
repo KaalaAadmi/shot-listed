@@ -56,12 +56,21 @@ function messages(system: string, parts: ModelPart[]) {
   ];
 }
 
+/**
+ * Models that refuse a temperature (newer Claude models on OpenRouter list no `temperature`, so with
+ * require_parameters OpenRouter answers 404 "No endpoints found"). Learnt on the first refusal.
+ */
+const noTemperature = new Set<string>();
+const NO_ENDPOINTS = /no endpoints found/i;
+
 /** One structured call against one endpoint. */
 export async function callEndpoint(
   e: Endpoint,
   args: { system: string; parts: ModelPart[]; schema: Record<string, unknown>; temperature: number },
   fetchImpl: Fetch = fetch,
 ): Promise<unknown> {
+  const key = `${e.baseUrl}|${e.model}`;
+  const withTemperature = !noTemperature.has(key);
   let res: Response;
   try {
     res = await fetchImpl(`${e.baseUrl.replace(/\/$/, "")}/chat/completions`, {
@@ -70,7 +79,7 @@ export async function callEndpoint(
       body: JSON.stringify({
         model: e.model,
         messages: messages(args.system, args.parts),
-        temperature: args.temperature,
+        ...(withTemperature ? { temperature: args.temperature } : {}),
         max_tokens: e.maxTokens ?? DEFAULT_MAX_TOKENS,
         response_format: { type: "json_schema", json_schema: { name: "reply", schema: args.schema } },
         ...e.extra,
@@ -80,7 +89,14 @@ export async function callEndpoint(
   } catch (err) {
     throw new ModelError(`${e.name} didn't answer: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!res.ok) throw new ModelError(`${e.name} returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const text = await res.text();
+    if (res.status === 404 && withTemperature && NO_ENDPOINTS.test(text)) {
+      noTemperature.add(key);
+      return callEndpoint(e, args, fetchImpl);
+    }
+    throw new ModelError(`${e.name} returned ${res.status}: ${text.slice(0, 300)}`);
+  }
   const body = (await res.json()) as { choices?: { message?: { content?: string | null } }[]; error?: { message?: string } };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new ModelError(`${e.name} returned no content${body.error?.message ? `: ${body.error.message}` : ""}`);
