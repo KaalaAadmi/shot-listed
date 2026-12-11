@@ -159,7 +159,7 @@ export function CaptionSettings() {
         onSave={(v) => save({ creatorProfile: v }, "Creator profile")}
       />
 
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <input
           type="checkbox"
           checked={state.checkDescriptionFirst}
@@ -167,7 +167,7 @@ export function CaptionSettings() {
           className="accent-[var(--accent)]"
         />
         Check the description first
-        <span className="text-xs text-muted">Pause after the video is described so you can fix it before captions are written.</span>
+        <span className="basis-full pl-5 text-xs text-muted sm:basis-auto sm:pl-0">Pause after the video is described so you can fix it before captions are written.</span>
       </label>
 
       <fieldset className="flex flex-col gap-2 text-sm">

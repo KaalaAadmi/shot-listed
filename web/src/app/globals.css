@@ -44,3 +44,17 @@ body {
   background: var(--background);
   color: var(--foreground);
 }
+
+/* Phones: iOS zooms into any field under 16px when you tap it, and the page stays zoomed. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* No grey flash when tapping links and buttons */
+html {
+  -webkit-tap-highlight-color: transparent;
+}

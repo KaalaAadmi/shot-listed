@@ -45,9 +45,9 @@ export function Board() {
       <h1 className="text-2xl font-semibold tracking-tight">Board</h1>
       {error && <p className="text-sm text-bad">{error}</p>}
       {shown.length === 0 && <p className="text-sm text-muted">Nothing here yet. Plans appear once they&apos;re built.</p>}
-      <div className="flex gap-4 overflow-x-auto pb-2">
+      <div className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 md:mx-0 md:snap-none md:gap-4 md:px-0">
         {COLUMNS.map((col, i) => (
-          <section key={col.status} className="flex min-w-60 flex-1 flex-col gap-2">
+          <section key={col.status} className="flex w-[78vw] max-w-72 shrink-0 snap-start flex-col gap-2 md:w-auto md:max-w-none md:min-w-60 md:flex-1 md:shrink">
             <h2 className="text-sm font-medium text-muted">{col.label}</h2>
             {shown
               .filter((p) => p.status === col.status)
@@ -62,7 +62,7 @@ export function Board() {
                   </span>
                   <div className="flex gap-2">
                     {i > 0 && (
-                      <button type="button" onClick={() => move(p.id, COLUMNS[i - 1].status)} className="rounded-md border border-line px-2 py-1 text-xs">
+                      <button type="button" onClick={() => move(p.id, COLUMNS[i - 1].status)} className="rounded-md border border-line px-2.5 py-1.5 text-xs">
                         ← {COLUMNS[i - 1].label}
                       </button>
                     )}
@@ -70,7 +70,7 @@ export function Board() {
                       <button
                         type="button"
                         onClick={() => (COLUMNS[i + 1].status === "posted" ? router.push(`/plans/${p.id}#posted`) : move(p.id, COLUMNS[i + 1].status))}
-                        className="rounded-md border border-line px-2 py-1 text-xs"
+                        className="rounded-md border border-line px-2.5 py-1.5 text-xs"
                       >
                         {COLUMNS[i + 1].label} →
                       </button>

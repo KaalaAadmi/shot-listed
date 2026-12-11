@@ -7,7 +7,8 @@ const input = "w-full rounded-lg border border-line bg-background p-2 text-sm";
 
 /** Every field of the brief is editable; Save sends the lot back and the server renumbers the beats. */
 export function BriefEditor({ brief, busy, onSave }: { brief: Concept; busy: boolean; onSave: (c: Concept) => void }) {
-  const [c, setC] = useState<Concept>(brief);
+  // A pasted brief may leave audio out; the editor still needs its fields.
+  const [c, setC] = useState<Concept>(() => ({ ...brief, audio: { ...brief.audio, idea: brief.audio?.idea ?? "", searchTerms: brief.audio?.searchTerms ?? [] } }));
   const set = <K extends keyof Concept>(k: K, v: Concept[K]) => setC((p) => ({ ...p, [k]: v }));
   const beat = (i: number, patch: Partial<Concept["beats"][number]>) => set("beats", c.beats.map((b, j) => (j === i ? { ...b, ...patch } : b)));
   const terms = c.audio.searchTerms.join(", ");
