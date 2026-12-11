@@ -113,7 +113,7 @@ An iOS Shortcut in the share sheet sends a reel link (and an optional note) to S
 
 ### 5.9 Inspiration analysis and verdict — Done
 
-The worker downloads the reel to the K8 Plus and looks at it (frames every 1.5 s and a Whisper transcript). The analysis covers hook, beats, on-screen text, format, emotion, call to action and why it works. A **viability score** out of 100 gives Make now / Make with a twist / Skip, scored on niche fit, clip coverage, effort, format freshness (can veto) and share potential.
+The worker downloads the reel to the K8 Plus and looks at it (frames every 1.5 s and a Whisper transcript). The analysis covers hook, beats, on-screen text, format, emotion, call to action and why it works. A **viability score** out of 100 gives Make now / Make with a twist / Skip, scored on niche fit, effort, format freshness (can veto) and share potential, with your note and the creator's caption as context. **Run again** watches a reel afresh and scores it again.
 
 ### 5.10 Your own ideas — Done
 

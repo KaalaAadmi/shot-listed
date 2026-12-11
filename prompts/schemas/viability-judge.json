@@ -6,47 +6,49 @@
     "nicheFit": {
       "type": "object",
       "properties": {
-        "score": {
-          "type": "integer",
-          "description": "0 to 10"
-        },
         "why": {
           "type": "string",
           "description": "One sentence"
+        },
+        "score": {
+          "type": "integer",
+          "description": "0 to 10"
         }
       },
       "required": [
-        "score",
-        "why"
+        "why",
+        "score"
       ],
       "additionalProperties": false
     },
     "effort": {
       "type": "object",
       "properties": {
+        "why": {
+          "type": "string",
+          "description": "One sentence"
+        },
         "score": {
           "type": "integer",
           "description": "0 to 10, where 10 is easiest"
-        },
-        "why": {
-          "type": "string"
         }
       },
       "required": [
-        "score",
-        "why"
+        "why",
+        "score"
       ],
       "additionalProperties": false
     },
     "formatFreshness": {
       "type": "object",
       "properties": {
+        "why": {
+          "type": "string",
+          "description": "One sentence"
+        },
         "score": {
           "type": "integer",
           "description": "0 to 10, where 0 means I posted this format very recently"
-        },
-        "why": {
-          "type": "string"
         },
         "similarRecentPost": {
           "type": "string",
@@ -54,8 +56,8 @@
         }
       },
       "required": [
-        "score",
         "why",
+        "score",
         "similarRecentPost"
       ],
       "additionalProperties": false
@@ -63,18 +65,18 @@
     "sharePotential": {
       "type": "object",
       "properties": {
-        "score": {
-          "type": "integer",
-          "description": "0 to 10"
-        },
         "why": {
           "type": "string",
           "description": "One sentence"
+        },
+        "score": {
+          "type": "integer",
+          "description": "0 to 10"
         }
       },
       "required": [
-        "score",
-        "why"
+        "why",
+        "score"
       ],
       "additionalProperties": false
     },
@@ -84,7 +86,7 @@
     },
     "reason": {
       "type": "string",
-      "description": "One line for the verdict card"
+      "description": "One line for the verdict card: the main thing for or against"
     }
   },
   "required": [

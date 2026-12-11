@@ -211,7 +211,8 @@ Immich's phone backup does what the agent was for. Kept for the record.
 - [x] Immich instead of the storage service: Library browse and smart search, media proxied with a server-side key (Range passes through), final cuts / takes / hand-picked reels picked from Immich, upload into Immich, "never use in plans" flags
 - [x] Removed: uploader, hashing, resume, duplicates, tagging, embeddings, storage connector, Mac agent routes
 - [x] Models: one OpenAI-compatible client, AI box first and OpenRouter as fallback, per role (writer, vision); Settings shows status
-- [x] Clip grader v2 labels what each clip shows; viability clip coverage from the grader
+- [x] Clip grader v2 labels what each clip shows
+- [x] Viability judge v2: note and caption as context, whole-niche fit, no clip coverage in the score; Run again in the Inbox
 - [x] Worker: Immich client, `describe-final` job, frames every 1.5 s + Whisper (local faster-whisper or `WHISPER_URL`), `describe-reel` and `inspiration-analysis` v2; reels downloaded to the data volume; clip pack as an archived Immich album
 - [x] Dockerfiles, `deploy/compose.yaml` in the homelab's conventions, image workflow to GHCR
 - [x] Smoke run: built server on a real Postgres with fake Immich and model; Shortcut → ingest → analyse; `describe-final` through the real worker

@@ -39,19 +39,3 @@ export async function gradeBeat(concept: Pick<Concept, "title" | "format" | "hoo
   return checkGrades(raw, candidates, seconds);
 }
 
-/**
- * For each beat, how many library clips the grader would place (exact or works), capped at 5. Feeds the
- * viability score's clip coverage. One vision call per beat; a beat whose grading fails counts as none.
- */
-export async function likelyClips(concept: Concept): Promise<number[]> {
-  return Promise.all(
-    concept.beats.map((b, i) =>
-      gradeBeat(concept, b.shows, b.seconds, `Shot ${i + 1} of ${concept.beats.length}`)
-        .then((g) => g.alternates.filter((a) => a.fit !== "weak").length)
-        .catch((err: unknown) => {
-          console.error(`Coverage for beat ${i + 1} failed:`, err);
-          return 0;
-        }),
-    ),
-  );
-}

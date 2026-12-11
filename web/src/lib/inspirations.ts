@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { HttpError } from "./auth.ts";
 import { db, schema, type Patch } from "./db.ts";
-import { likelyClips } from "./grading.ts";
-import { analysisSchema, checkConcept, type Concept, type Viability, conceptText, coverageText, judgeSchema, reelUrl, shortcodeOf, viabilityOf } from "./inspiration-rules.ts";
+import { analysisSchema, checkConcept, type Concept, type Viability, conceptText, judgeSchema, reelUrl, shortcodeOf, viabilityOf } from "./inspiration-rules.ts";
 import { enqueue } from "./jobs.ts";
 import { captionVoice, getSettings, requireVideo } from "./library.ts";
 import { captionWriter } from "./models.ts";
@@ -94,21 +93,25 @@ const statsText = (m: InspirationMeta | null) => {
   return m ? `Views ${n(m.views)} · Likes ${n(m.likes)} · Comments ${n(m.comments)} · Shares unknown` : "";
 };
 
-/** The viability judge for a concept, from someone else's reel or your own idea. Shared with ideas. */
-export async function judge(concept: Concept, source: "other" | "own", stats = ""): Promise<{ viability: Viability; prompt: string }> {
+/** What the judge knows about where the concept came from, besides the concept itself. */
+export type JudgeContext = { note?: string | null; creatorCaption?: string | null; stats?: string };
+
+/** The viability judge for a concept, from someone else's reel or your own idea. Shared with ideas. One model call. */
+export async function judge(concept: Concept, source: "other" | "own", ctx: JudgeContext = {}): Promise<{ viability: Viability; prompt: string }> {
   const voice = captionVoice(await getSettings());
-  const counts = await likelyClips(concept);
+  const caption = ctx.creatorCaption?.trim();
   const p = renderPrompt("viability-judge", {
     creatorProfile: voice.creatorProfile,
     contentHistory: voice.contentHistory,
     recentFormats: await recentFormats(),
     source: source === "other" ? "Someone else's reel I saved" : "My own idea",
+    note: ctx.note?.trim() || "(none)",
+    creatorCaption: caption ? (caption.length > 600 ? `${caption.slice(0, 600)}…` : caption) : "(none)",
     concept: conceptText(concept),
-    stats,
-    coverage: coverageText(counts),
+    stats: ctx.stats ?? "",
   });
   const raw = await captionWriter().generateJson({ system: p.system, parts: [{ text: p.user }], schema: p.schema, temperature: p.temperature });
-  return { viability: viabilityOf(judgeSchema.parse(raw), counts, source), prompt: p.prompt };
+  return { viability: viabilityOf(judgeSchema.parse(raw), source), prompt: p.prompt };
 }
 
 /** Judges the saved concept. Never throws: a failure is written to the reel for Retry. Safe to run again. */
@@ -117,7 +120,7 @@ export async function score(id: string): Promise<void> {
   if (!d.concept) throw new HttpError(409, "Not watched yet");
   try {
     await recordStep(d.runId, "Scoring", { status: "running" });
-    const { viability, prompt } = await judge(d.concept, "other", statsText(d.meta));
+    const { viability, prompt } = await judge(d.concept, "other", { note: d.note, creatorCaption: d.meta?.caption, stats: statsText(d.meta) });
     await set(id, { viability, viabilityPrompt: prompt, status: viability.verdict === "skip" ? "skipped" : "scored", error: null });
     await recordStep(d.runId, "Scoring", { status: "done", summary: `${viability.score} · ${LABEL[viability.verdict]}` });
     await notify(`${LABEL[viability.verdict]} (${viability.score}): ${d.concept.title}. ${viability.reason}`, "/inbox");
@@ -153,6 +156,17 @@ export async function retry(id: string): Promise<void> {
     return;
   }
   await set(id, { status: hasVideo(d) ? "analysing" : "queued", error: null });
+  await enqueue(hasVideo(d) ? "analyse-inspiration" : "ingest-inspiration", { inspirationId: id }, d.runId);
+}
+
+/** Run again: watch the reel afresh and score it again, whatever it said before (after a prompt or profile change, or a
+ *  bad watch). Downloads it again if it never arrived. Any plan you already made from it stays. */
+export async function rerun(id: string): Promise<void> {
+  const d = await load(id);
+  if (["queued", "downloading", "analysing"].includes(d.status)) throw new HttpError(409, "It's already running");
+  await resetRun(d.runId, STEPS);
+  await set(id, { analysis: null, concept: null, viability: null, overridden: false, error: null, status: hasVideo(d) ? "analysing" : "queued" });
+  if (hasVideo(d)) await recordStep(d.runId, "Downloading", { status: d.immichAssetId && !d.videoFile ? "skipped" : "done" });
   await enqueue(hasVideo(d) ? "analyse-inspiration" : "ingest-inspiration", { inspirationId: id }, d.runId);
 }
 

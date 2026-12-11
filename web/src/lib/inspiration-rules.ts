@@ -118,27 +118,21 @@ export type Viability = {
   verdict: Verdict;
   reason: string;
   twist: string;
-  factors: { nicheFit: number; clipCoverage: number; effort: number; formatFreshness: number; sharePotential: number };
+  /** clipCoverage only on verdicts from before judge v2, which counted clips you already had. */
+  factors: { nicheFit: number; clipCoverage?: number; effort: number; formatFreshness: number; sharePotential: number };
   why: { nicheFit: string; effort: string; formatFreshness: string; sharePotential: string };
   similarRecentPost: string;
   vetoedBy?: "formatFreshness";
 };
 
-/** "Beat 1: 3 likely clips · Beat 2: none", the cheap estimate the judge is shown. */
-export function coverageText(counts: number[]): string {
-  return counts
-    .map((n, i) => `Beat ${i + 1}: ${n === 0 ? "none" : `${n} likely clip${n === 1 ? "" : "s"}`}`)
-    .join(" · ");
-}
-
 /** The model scores four factors; the score and the verdict come from here, so they stay predictable. */
-export function viabilityOf(j: Judged, clipCounts: number[], source: "other" | "own"): Viability {
+export function viabilityOf(j: Judged, source: "other" | "own"): Viability {
   const nicheFit = clamp10(j.nicheFit.score);
   const effort = clamp10(j.effort.score);
   const formatFreshness = clamp10(j.formatFreshness.score);
   const sharePotential = clamp10(j.sharePotential.score);
-  const clipCoverage = clipCounts.length ? (clipCounts.filter((n) => n > 0).length / clipCounts.length) * 10 : 0;
-  const score = Math.round(nicheFit * 3 + clipCoverage * 2 + effort * 1.5 + formatFreshness * 1.5 + sharePotential * 2);
+  // Clips you already have don't count: you film new footage for a saved reel, and the plan grades the library.
+  const score = Math.round(((nicheFit * 3 + effort * 1.5 + formatFreshness * 1.5 + sharePotential * 2) * 10) / 8);
 
   const vetoedBy = source === "other" && formatFreshness <= 2 ? ("formatFreshness" as const) : undefined;
   let verdict: Verdict;
@@ -150,7 +144,7 @@ export function viabilityOf(j: Judged, clipCounts: number[], source: "other" | "
     verdict,
     reason: j.reason,
     twist: j.twist,
-    factors: { nicheFit, clipCoverage, effort, formatFreshness, sharePotential },
+    factors: { nicheFit, effort, formatFreshness, sharePotential },
     why: {
       nicheFit: j.nicheFit.why,
       effort: j.effort.why,

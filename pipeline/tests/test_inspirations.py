@@ -76,7 +76,7 @@ def test_analyse_a_downloaded_reel_from_frames_and_transcript(tmp_path):
     assert api.events == [("r1", "Watching", "running")]
     user = vision.prompt["user"]
     assert "caption text" in user and "love the hook" in user and "Nobody warned me" in user and "4.0 seconds" in user
-    assert vision.prompt["prompt"] == "inspiration-analysis@2"
+    assert vision.prompt["prompt"] == "inspiration-analysis@3"
     assert len(vision.images) == 3 and vision.labels[0] == "Frame at 0.7 s:"
 
 
@@ -85,6 +85,15 @@ def test_analyse_a_reel_picked_from_immich(tmp_path):
     api, vision = FakeApi({**ROW, "videoFile": None, "immichAssetId": "asset-1"}), FakeVision()
     analyse_inspiration({"runId": "r1", "payload": {"inspirationId": "i1"}}, api, FakeImmich(src), vision, fake_whisper, tmp_path)
     assert api.result == {"concept": {}}
+
+
+def test_a_downloaded_reel_that_is_gone_fails_with_a_clear_reason(tmp_path):
+    import pytest
+
+    api = FakeApi({**ROW, "videoFile": "inspirations/gone.mp4", "immichAssetId": None})
+    with pytest.raises(RuntimeError, match="gone from the K8 Plus"):
+        analyse_inspiration({"runId": "r1", "payload": {"inspirationId": "i1"}}, api, FakeImmich(None), FakeVision(), fake_whisper, tmp_path)
+    assert api.events[-1] == ("r1", "Watching", "failed")
 
 
 def test_ingest_saves_the_reel_under_the_data_dir(tmp_path, monkeypatch):

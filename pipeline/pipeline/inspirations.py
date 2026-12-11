@@ -80,6 +80,9 @@ def analyse_inspiration(job: dict, api: HostApi, immich: Immich, vision: Vision,
     with tempfile.TemporaryDirectory() as tmp:
         if row.get("videoFile"):
             path = data_dir / row["videoFile"]
+            if not path.exists():
+                api.event(run, "Watching", "failed", error="the downloaded reel is gone from the K8 Plus")
+                raise RuntimeError("the downloaded reel is gone from the K8 Plus: share it again, or save it to your phone and pick it from Immich")
         elif row.get("immichAssetId"):
             path = immich.download(row["immichAssetId"], Path(tmp) / "reel")
         else:

@@ -3,7 +3,6 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   checkConcept,
-  coverageText,
   shortcodeOf,
   viabilityOf,
   type Concept,
@@ -66,29 +65,31 @@ const judged = (n: number, over: Partial<Judged> = {}): Judged => ({
 
 describe("viabilityOf", () => {
   test("weights add up to 100", () => {
-    assert.equal(viabilityOf(judged(10), [1, 2], "other").score, 100);
-    assert.equal(viabilityOf(judged(10), [0, 0], "other").score, 80); // no clip coverage costs 20
+    assert.equal(viabilityOf(judged(10), "other").score, 100);
+    assert.equal(viabilityOf(judged(5), "other").score, 50);
   });
   test("make now needs 70+ and no twist; a twist makes it 'twist'", () => {
-    assert.equal(viabilityOf(judged(8), [1], "other").verdict, "make");
-    assert.equal(viabilityOf(judged(8, { twist: "do it in a gym" }), [1], "other").verdict, "twist");
+    assert.equal(viabilityOf(judged(8), "other").verdict, "make");
+    assert.equal(viabilityOf(judged(8, { twist: "do it in a gym" }), "other").verdict, "twist");
   });
   test("under 45 skips someone else's reel but never your own idea", () => {
-    assert.equal(viabilityOf(judged(3), [0], "other").verdict, "skip");
-    assert.equal(viabilityOf(judged(3), [0], "own").verdict, "twist");
+    assert.equal(viabilityOf(judged(3), "other").verdict, "skip");
+    assert.equal(viabilityOf(judged(3), "own").verdict, "twist");
   });
   test("a stale format vetoes a high score", () => {
     const j = judged(9, { formatFreshness: { score: 2, why: "", similarRecentPost: "Gym anime" } });
-    const v = viabilityOf(j, [1], "other");
+    const v = viabilityOf(j, "other");
     assert.equal(v.verdict, "skip");
     assert.equal(v.vetoedBy, "formatFreshness");
-    assert.equal(viabilityOf(j, [1], "own").vetoedBy, undefined);
+    assert.equal(viabilityOf(j, "own").vetoedBy, undefined);
+  });
+  test("an ordinary reel that fits passes; clips you already have don't count", () => {
+    const fits = judged(5, { nicheFit: { score: 7, why: "" } });
+    assert.equal(viabilityOf(fits, "other").verdict, "twist");
+    assert.equal(viabilityOf(fits, "other").factors.clipCoverage, undefined);
   });
   test("factor scores are clamped to 0–10", () => {
-    assert.equal(viabilityOf(judged(50), [1], "other").score, 100);
+    assert.equal(viabilityOf(judged(50), "other").score, 100);
   });
 });
 
-test("coverageText", () => {
-  assert.equal(coverageText([3, 0, 1]), "Beat 1: 3 likely clips · Beat 2: none · Beat 3: 1 likely clip");
-});

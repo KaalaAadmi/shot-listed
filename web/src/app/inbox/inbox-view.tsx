@@ -85,7 +85,7 @@ function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
             <summary className="cursor-pointer">Why this score</summary>
             <ul className="mt-1 list-disc pl-5">
               <li>Fits you {v.factors.nicheFit}/10: {v.why.nicheFit}</li>
-              <li>Clips you already have {v.factors.clipCoverage.toFixed(0)}/10</li>
+              {v.factors.clipCoverage !== undefined && <li>Clips you already have {v.factors.clipCoverage.toFixed(0)}/10</li>}
               <li>Easy to make {v.factors.effort}/10: {v.why.effort}</li>
               <li>Fresh format {v.factors.formatFreshness}/10: {v.why.formatFreshness}</li>
               <li>Shareable {v.factors.sharePotential}/10: {v.why.sharePotential}</li>
@@ -102,6 +102,17 @@ function Card({ r, reload }: { r: InspirationView; reload: () => void }) {
         {r.status === "failed" && (
           <button type="button" disabled={busy} onClick={() => run(() => post(`/api/inspirations/${r.id}/retry`))} className="rounded-lg border border-line px-3 py-2 text-sm">
             Retry
+          </button>
+        )}
+        {["scored", "skipped", "planned", "failed"].includes(r.status) && (
+          <button
+            type="button"
+            disabled={busy}
+            title="Watch the reel again and score it again"
+            onClick={() => run(() => post(`/api/inspirations/${r.id}/rerun`))}
+            className="rounded-lg border border-line px-3 py-2 text-sm"
+          >
+            Run again
           </button>
         )}
         {r.status === "failed" && !r.hasVideo && r.source === "share" && (

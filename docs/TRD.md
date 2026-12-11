@@ -194,7 +194,7 @@ Every model call has one prompt file in [`prompts/`](../prompts/README.md), at t
 | `caption-feedback` | Captions: feedback (§3.3a) | caption |
 | `inspiration-analysis` (v2) | `analyse-inspiration` (§4) | vision, frames + transcript |
 | `viability-judge` | After `analyse-inspiration`; ideas (§3.7) | caption |
-| `clip-grader` (v2) | Building a plan, `find_clip`, clip coverage for the viability score | vision |
+| `clip-grader` (v2) | Building a plan, `find_clip` | vision |
 | `plan-writer` | Building a plan (§3.7) | caption |
 | `plan-chat` | Plan chat (§3.7) | caption |
 | `idea-coach` | Idea chat (§3.7) | caption |
@@ -226,7 +226,7 @@ The Board and a board in the self-hosted Kan are kept the same both ways: lists 
 | --- | --- |
 | `describe-final` | Frames + transcript of your final cut from Immich, then `describe-reel` (§3.3). |
 | `ingest-inspiration` | yt-dlp with the burner's cookies: video, caption, creator, counts, audio name. Saves the video to `/data/inspirations/<id>.mp4`. |
-| `analyse-inspiration` | Frames + transcript of the downloaded reel (or of one you picked from Immich), then [`prompts/inspiration-analysis.md`](../prompts/inspiration-analysis.md) v2: concept, emotion, CTA, why it works, what it needs. The web app then scores it ([`prompts/viability-judge.md`](../prompts/viability-judge.md)); clip coverage comes from the clip grader on each beat's smart-search results. |
+| `analyse-inspiration` | Frames + transcript of the downloaded reel (or of one you picked from Immich), then [`prompts/inspiration-analysis.md`](../prompts/inspiration-analysis.md) v3: concept, emotion, CTA, why it works, what it needs. The web app then scores it with one call ([`prompts/viability-judge.md`](../prompts/viability-judge.md) v2), using your note and the creator's caption. |
 | `check-take` | Downloads the take from Immich; ffmpeg checks (orientation, resolution, length, darkness), then the vision model ([`prompts/take-checker.md`](../prompts/take-checker.md)) compares three frames with the card. Pass / Usable / Reshoot. |
 | `clip-pack` | Trims each library video with half-second handles, uploads the copies to Immich as **archived** assets named `01_hook.mp4`, `02_shot.mp4`… and dated one second apart so they sort in shot order, adds photos as they are, and creates an album "ShotListed · <title> · <date>" whose description lists what's still missing. The plan links to the album. |
 
