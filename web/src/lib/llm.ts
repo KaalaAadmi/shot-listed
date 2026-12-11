@@ -15,6 +15,12 @@ export type Endpoint = {
    * Gemini Flash) against your balance and refuses the call with 402 when the balance can't cover it.
    */
   maxTokens?: number;
+  /**
+   * At most this many calls in flight to this server at once; the rest wait here. The AI box answers
+   * one or two at a time, and calls left queuing behind it run into a gateway's timeout (LiteLLM's)
+   * before they even start. The timeout above counts from when a call actually goes out.
+   */
+  concurrency?: number;
   /** Extra body fields (OpenRouter: only route to providers that honour the JSON schema). */
   extra?: Record<string, unknown>;
   headers?: Record<string, string>;
@@ -63,8 +69,34 @@ function messages(system: string, parts: ModelPart[]) {
 const noTemperature = new Set<string>();
 const NO_ENDPOINTS = /no endpoints found/i;
 
-/** One structured call against one endpoint. */
-export async function callEndpoint(
+/** A plain counting semaphore per server. */
+const gates = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+async function withGate<T>(key: string, limit: number | undefined, fn: () => Promise<T>): Promise<T> {
+  if (!limit || limit < 1) return fn();
+  let g = gates.get(key);
+  if (!g) gates.set(key, (g = { active: 0, waiting: [] }));
+  const gate = g;
+  if (gate.active >= limit) await new Promise<void>((resolve) => gate.waiting.push(resolve));
+  gate.active++;
+  try {
+    return await fn();
+  } finally {
+    gate.active--;
+    gate.waiting.shift()?.();
+  }
+}
+
+/** One structured call against one endpoint, waiting for a free slot when the endpoint has a limit. */
+export function callEndpoint(
+  e: Endpoint,
+  args: { system: string; parts: ModelPart[]; schema: Record<string, unknown>; temperature: number },
+  fetchImpl: Fetch = fetch,
+): Promise<unknown> {
+  return withGate(e.baseUrl, e.concurrency, () => send(e, args, fetchImpl));
+}
+
+async function send(
   e: Endpoint,
   args: { system: string; parts: ModelPart[]; schema: Record<string, unknown>; temperature: number },
   fetchImpl: Fetch = fetch,
@@ -93,7 +125,7 @@ export async function callEndpoint(
     const text = await res.text();
     if (res.status === 404 && withTemperature && NO_ENDPOINTS.test(text)) {
       noTemperature.add(key);
-      return callEndpoint(e, args, fetchImpl);
+      return send(e, args, fetchImpl);
     }
     throw new ModelError(`${e.name} returned ${res.status}: ${text.slice(0, 300)}`);
   }

@@ -53,6 +53,30 @@ describe("callEndpoint", () => {
   });
 });
 
+describe("concurrency", () => {
+  test("never more than the limit in flight; the rest wait their turn", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const slow = (async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 20));
+      inFlight--;
+      return reply('{"ok":1}');
+    }) as typeof fetch;
+    const box = { ...local, baseUrl: "http://gate-test:8080/v1", concurrency: 2 };
+    const out = await Promise.all(Array.from({ length: 6 }, () => callEndpoint(box, args, slow)));
+    assert.equal(out.length, 6);
+    assert.equal(peak, 2);
+  });
+
+  test("a failed call frees its slot", async () => {
+    const box = { ...local, baseUrl: "http://gate-test-2:8080/v1", concurrency: 1 };
+    await assert.rejects(callEndpoint(box, args, (async () => reply("x", 500)) as typeof fetch));
+    assert.deepEqual(await callEndpoint(box, args, (async () => reply('{"a":1}')) as typeof fetch), { a: 1 });
+  });
+});
+
 describe("models that refuse a temperature", () => {
   test("retries once without it, then remembers", async () => {
     const bodies: Record<string, unknown>[] = [];

@@ -21,9 +21,10 @@ function endpoints(role: Role): Endpoint[] {
         baseUrl: e.LLM_BASE_URL,
         apiKey: e.LLM_API_KEY,
         model: role === "writer" ? e.LLM_WRITER_MODEL : e.LLM_VISION_MODEL,
-        // A big local model can take a while to load and to think.
-        timeoutMs: 240_000,
+        // Counted from when the call leaves the queue: a model swap plus 16 frames can take minutes.
+        timeoutMs: e.LLM_TIMEOUT_SECONDS * 1000,
         maxTokens: e.LLM_MAX_TOKENS,
+        concurrency: e.LLM_CONCURRENCY,
       }
     : null;
   const cloud: Endpoint | null = e.OPENROUTER_API_KEY

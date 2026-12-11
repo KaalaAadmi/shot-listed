@@ -16,7 +16,7 @@ def vision_endpoints() -> list[Endpoint]:
     route = _get("MODEL_ROUTE_VISION", "auto")
     max_tokens = int(_get("LLM_MAX_TOKENS", "8192"))
     local = (
-        Endpoint("AI box", _get("LLM_BASE_URL"), _get("LLM_VISION_MODEL", "vision"), _get("LLM_API_KEY") or None, timeout=300, max_tokens=max_tokens)
+        Endpoint("AI box", _get("LLM_BASE_URL"), _get("LLM_VISION_MODEL", "vision"), _get("LLM_API_KEY") or None, timeout=float(_get("LLM_TIMEOUT_SECONDS", "600")), max_tokens=max_tokens)
         if _get("LLM_BASE_URL")
         else None
     )

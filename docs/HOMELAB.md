@@ -111,28 +111,45 @@ Anything that speaks the OpenAI chat API works. Two ways:
 (a vision model with its `--mmproj` projector, for example Qwen3-VL), then set
 `LLM_BASE_URL=http://<ai-box tailscale name>:8080/v1`. Keep `MODEL_ROUTE_*=auto` so OpenRouter covers the box being off.
 
-**Through LiteLLM** (the homelab's model gateway): add roles to `docker/ai/litellm.yaml` and give ShotListed a LiteLLM
-virtual key:
+**Through LiteLLM** (the homelab's model gateway): give ShotListed its own two roles rather than borrowing YETI's.
+YETI's roles have short timeouts (`yeti-vision` gives up after 120 s), LiteLLM retries them, and `yeti-writer` falls back
+to free cloud tiers. Scoring one reel sends six or more calls carrying ~10k-token prompts with frames; while the box works
+through them the rest queue, and a 120 s gateway timeout kills them before they start (llama-swap logs those as 499 with
+0 tokens). Both roles use the same model, so the box never has to swap models halfway through a reel:
 
 ```yaml
+  # ShotListed: long timeouts, no retries and no fallbacks here (ShotListed falls back to OpenRouter itself)
   - model_name: shotlisted-writer
     litellm_params:
-      model: openai/writer
+      model: openai/qwen4-35b-a3b
       api_base: http://<ai-box>:8080/v1
       api_key: none
+      timeout: 900
+      num_retries: 0
+      extra_body:
+        chat_template_kwargs: {enable_thinking: false}
   - model_name: shotlisted-vision
     litellm_params:
-      model: openai/vision
+      model: openai/qwen4-35b-a3b
       api_base: http://<ai-box>:8080/v1
       api_key: none
+      timeout: 900
+      num_retries: 0
+      extra_body:
+        chat_template_kwargs: {enable_thinking: false}
 ```
 
 ```
 LLM_BASE_URL=http://litellm:4000/v1
-LLM_API_KEY=<LiteLLM virtual key>
+LLM_API_KEY=<LiteLLM virtual key allowed shotlisted-writer and shotlisted-vision>
 LLM_WRITER_MODEL=shotlisted-writer
 LLM_VISION_MODEL=shotlisted-vision
+LLM_CONCURRENCY=1        # calls in flight to the box at once; match llama-server's --parallel
+LLM_TIMEOUT_SECONDS=600  # per call, counted once it leaves ShotListed's queue; keep it under LiteLLM's timeout
 ```
+
+ShotListed queues its own calls (`LLM_CONCURRENCY`), so none of them sits waiting inside the gateway. If llama-server
+runs with `--parallel 2` (and a context big enough for two ~12k-token prompts per slot), set `LLM_CONCURRENCY=2`.
 
 Don't map these roles to a free Gemini tier: your frames, transcripts and captions would be used for training. Keep the
 OpenRouter fallback in ShotListed (not in LiteLLM) so "Written by" stays honest.

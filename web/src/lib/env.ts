@@ -33,6 +33,9 @@ const schema = z.object({
   OPENROUTER_API_KEY: z.string().min(1).optional(),
   OPENROUTER_WRITER_MODEL: z.string().min(1).default("anthropic/claude-sonnet-5.5"),
   OPENROUTER_VISION_MODEL: z.string().min(1).default("google/gemini-3.8-flash"),
+  // The AI box: how many calls at once (match llama-server's --parallel) and how long one may take.
+  LLM_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(1),
+  LLM_TIMEOUT_SECONDS: z.coerce.number().int().min(30).max(3600).default(600),
   // Longest reply allowed. OpenRouter checks your balance against this before each call.
   LLM_MAX_TOKENS: z.coerce.number().int().min(1024).max(65536).default(8192),
   MODEL_ROUTE_WRITER: route,
